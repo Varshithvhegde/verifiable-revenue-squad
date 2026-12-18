@@ -1,16 +1,49 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
+import os
 import sqlite3
 import threading
 import urllib.parse
+import uuid
 import webbrowser
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+import duckdb
+
+from .orchestrator import SquadOrchestrator
+from .persistence import RunStore
+
+
+def _load_dotenv(path: str | Path = ".env") -> None:
+    env_path = Path(path)
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key:
+            os.environ.setdefault(key, val)
 
 
 def _connect_readonly(db_path: Path) -> sqlite3.Connection | None:
@@ -85,7 +118,7 @@ def _parse_iso_timestamp(value: Any) -> float | None:
 
 
 def _is_safe_run_id(run_id: str) -> bool:
-    if not run_id or run_id in {".", ".."}:
+    if not run_id or run_id in {".", ".."} or run_id.startswith("_"):
         return False
     return "/" not in run_id and "\\" not in run_id and ".." not in Path(run_id).parts
 
@@ -163,10 +196,7 @@ def _extract_revenue_and_rows(
     return revenue_usd, source_rows
 
 
-def _build_bundle_summary(
-    bundle_dir: Path,
-    source: str,
-) -> dict[str, Any] | None:
+def _build_bundle_summary(bundle_dir: Path, source: str) -> dict[str, Any] | None:
     report = _read_json_file(bundle_dir / "report.json")
     if not isinstance(report, dict):
         return None
@@ -313,7 +343,7 @@ def list_all_runs(
 
     if out_path.is_dir():
         for child in sorted(out_path.iterdir()):
-            if not child.is_dir() or child.name in live_ids:
+            if not child.is_dir() or child.name.startswith("_") or child.name in live_ids:
                 continue
             summary = _build_bundle_summary(child, source="runs")
             if summary is not None and summary["id"] not in live_ids:
@@ -321,11 +351,10 @@ def list_all_runs(
 
     if ev_path.is_dir():
         for child in sorted(ev_path.iterdir()):
-            if not child.is_dir():
+            if not child.is_dir() or child.name.startswith("_"):
                 continue
             summary = _build_bundle_summary(child, source="evidence")
             if summary is not None:
-                # Keep directory name accessible as id if report.json run_id matches or differs
                 summary["id"] = child.name
                 runs.append(summary)
 
@@ -540,6 +569,221 @@ def get_run_detail(
     return None
 
 
+def _find_data_dir(out_path: Path, ev_path: Path) -> Path:
+    candidates = [
+        Path("data"),
+        out_path.parent / "data",
+        ev_path.parent / "data",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return Path("data")
+
+
+def _ensure_demo_zone_lookup(demo_dir: Path, data_dir: Path) -> Path:
+    real_zones = data_dir / "taxi_zone_lookup.csv"
+    if real_zones.is_file():
+        return real_zones
+    fallback = demo_dir / "taxi_zone_lookup.csv"
+    if not fallback.is_file():
+        fallback.write_text(
+            "LocationID,Borough,Zone,service_zone\n"
+            "132,Queens,JFK Airport,Airports\n"
+            "161,Manhattan,Midtown Center,Yellow Zone\n"
+            "236,Manhattan,Upper East Side North,Yellow Zone\n",
+            encoding="utf-8",
+        )
+    return fallback
+
+
+def _create_demo_drift_parquet(demo_dir: Path) -> Path:
+    demo_dir.mkdir(parents=True, exist_ok=True)
+    parquet_path = demo_dir / "demo_drift.parquet"
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TABLE tmp_drift AS
+            SELECT * FROM (
+                VALUES
+                    (TIMESTAMP '2025-02-05 09:15:00', 161, 1, CAST(28.00 AS DECIMAL(4,2)), 'note_a'),
+                    (TIMESTAMP '2025-02-05 10:20:00', 132, 2, CAST(42.50 AS DECIMAL(4,2)), 'note_b'),
+                    (TIMESTAMP '2025-02-06 11:05:00', 236, 1, CAST(15.75 AS DECIMAL(4,2)), 'note_c'),
+                    (TIMESTAMP '2025-02-07 14:30:00', 161, 3, CAST(19.25 AS DECIMAL(4,2)), 'note_d'),
+                    (TIMESTAMP '2025-02-08 16:45:00', 132, 4, CAST(-5.00 AS DECIMAL(4,2)), 'refund'),
+                    (TIMESTAMP '2025-02-09 18:00:00', 236, 0, CAST(0.00 AS DECIMAL(4,2)), 'zero_fare')
+            ) AS t(tpep_pickup_datetime, pu_zone_id, pay_method, trip_total_usd, unexpected_note)
+            """
+        )
+        escaped = str(parquet_path).replace("'", "''")
+        con.execute(f"COPY tmp_drift TO '{escaped}' (FORMAT PARQUET)")
+    finally:
+        con.close()
+    return parquet_path
+
+
+def _create_demo_refusal_parquet(demo_dir: Path) -> Path:
+    demo_dir.mkdir(parents=True, exist_ok=True)
+    parquet_path = demo_dir / "demo_refusal.parquet"
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TABLE tmp_refusal AS
+            SELECT * FROM (
+                VALUES
+                    (TIMESTAMP '2025-03-05 10:00:00', 132, 1, CAST(4.2 AS DECIMAL(2,1))),
+                    (TIMESTAMP '2025-03-05 11:00:00', 161, 2, CAST(1.8 AS DECIMAL(2,1)))
+            ) AS t(tpep_pickup_datetime, pu_zone_id, pay_method, trip_distance)
+            """
+        )
+        escaped = str(parquet_path).replace("'", "''")
+        con.execute(f"COPY tmp_refusal TO '{escaped}' (FORMAT PARQUET)")
+    finally:
+        con.close()
+    return parquet_path
+
+
+def _trigger_scenario_run(
+    scenario: str,
+    use_llm: bool,
+    db_path: Path,
+    output_dir: Path,
+    evidence_dir: Path,
+) -> tuple[int, dict[str, Any]]:
+    """Validate an allow-listed scenario and launch SquadOrchestrator asynchronously."""
+    allowed = {"2024-01", "2025-01", "demo-drift", "demo-refusal"}
+    if scenario not in allowed:
+        return HTTPStatus.BAD_REQUEST, {
+            "error": f"Unsupported scenario '{scenario}'. Allowed: {', '.join(sorted(allowed))}"
+        }
+
+    _load_dotenv()
+    data_dir = _find_data_dir(output_dir, evidence_dir)
+    demo_dir = output_dir / "_demo_inputs"
+
+    if scenario in ("2024-01", "2025-01"):
+        month = scenario
+        parquet_path = data_dir / f"yellow_tripdata_{month}.parquet"
+        if not parquet_path.is_file():
+            return HTTPStatus.BAD_REQUEST, {
+                "error": f"Missing local dataset: {parquet_path}. Run `revenue-squad run --month {month}` first to cache it."
+            }
+        zone_candidate = data_dir / "taxi_zone_lookup.csv"
+        zone_path: Path | None = zone_candidate if zone_candidate.is_file() else None
+    elif scenario == "demo-drift":
+        month = "2025-02"
+        parquet_path = _create_demo_drift_parquet(demo_dir)
+        zone_path = _ensure_demo_zone_lookup(demo_dir, data_dir)
+    else:
+        month = "2025-03"
+        parquet_path = _create_demo_refusal_parquet(demo_dir)
+        zone_path = _ensure_demo_zone_lookup(demo_dir, data_dir)
+
+    run_id = f"live-{scenario}-{uuid.uuid4().hex[:6]}"
+    store = RunStore(db_path)
+    try:
+        store.ensure_run(run_id, month)
+    finally:
+        store.close()
+
+    def _worker() -> None:
+        try:
+            orchestrator = SquadOrchestrator(
+                db_path=db_path,
+                output_dir=output_dir,
+                use_llm=use_llm,
+            )
+            orchestrator.run(
+                month=month,
+                parquet_path=str(parquet_path),
+                zone_lookup_path=str(zone_path) if zone_path else None,
+                run_id=run_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            err_store = RunStore(db_path)
+            try:
+                err_store.ensure_run(run_id, month)
+                err_store.set_stage(run_id, "REFUSED", status="REFUSED", refusal_reason=str(exc))
+                err_store.event(run_id, "REFUSAL", "REPORT_REFUSED", {"reason": str(exc)})
+            finally:
+                err_store.close()
+
+    thread = threading.Thread(target=_worker, name=f"squad-{run_id}", daemon=True)
+    thread.start()
+    return HTTPStatus.ACCEPTED, {"run_id": run_id, "source": "live", "month": month}
+
+
+def _build_download_payload(
+    run_id: str,
+    source: str,
+    kind: str,
+    db_path: Path,
+    output_dir: Path,
+    evidence_dir: Path,
+) -> tuple[bytes, str, str] | None:
+    """Return (bytes, content_type, filename) for csv|report|trace downloads."""
+    if not _is_safe_run_id(run_id) or kind not in {"csv", "report", "trace"}:
+        return None
+
+    base_dir = evidence_dir if source == "evidence" else output_dir
+    bundle_dir = _resolve_bundle_dir(base_dir, run_id)
+
+    if bundle_dir is not None:
+        if kind == "csv":
+            csv_file = bundle_dir / "revenue_by_zone_payment.csv"
+            if csv_file.is_file():
+                return (
+                    csv_file.read_bytes(),
+                    "text/csv; charset=utf-8",
+                    f"{run_id}_revenue_by_zone_payment.csv",
+                )
+        elif kind == "report":
+            rep_file = bundle_dir / "report.json"
+            if rep_file.is_file():
+                return (
+                    rep_file.read_bytes(),
+                    "application/json; charset=utf-8",
+                    f"{run_id}_report.json",
+                )
+        elif kind == "trace":
+            tr_file = bundle_dir / "trace.json"
+            if tr_file.is_file():
+                return (
+                    tr_file.read_bytes(),
+                    "application/json; charset=utf-8",
+                    f"{run_id}_trace.json",
+                )
+
+    detail = get_run_detail(
+        run_id=run_id,
+        source=source or "auto",
+        db_path=db_path,
+        output_dir=output_dir,
+        evidence_dir=evidence_dir,
+    )
+    if detail is None:
+        return None
+
+    if kind == "report":
+        body = json.dumps(detail.get("report") or {}, indent=2, default=str).encode("utf-8")
+        return body, "application/json; charset=utf-8", f"{run_id}_report.json"
+    if kind == "trace":
+        body = json.dumps(detail.get("trace") or [], indent=2, default=str).encode("utf-8")
+        return body, "application/json; charset=utf-8", f"{run_id}_trace.json"
+
+    rows = detail.get("rows") or []
+    buf = io.StringIO()
+    if rows:
+        writer = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+    else:
+        buf.write("pickup_borough,pickup_zone,payment_type,revenue_usd,trip_count\n")
+    return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8", f"{run_id}_revenue_by_zone_payment.csv"
+
+
 def make_handler(
     db_path: str | Path = "runs/state.sqlite",
     output_dir: str | Path = "runs",
@@ -612,7 +856,65 @@ def make_handler(
                 self._send_json(HTTPStatus.OK, detail)
                 return
 
+            if route == "/api/download":
+                params = urllib.parse.parse_qs(parsed.query)
+                run_id = (params.get("id") or [""])[0].strip()
+                source = (params.get("source") or ["auto"])[0].strip()
+                kind = (params.get("file") or params.get("type") or ["report"])[0].strip().lower()
+                downloaded = _build_download_payload(
+                    run_id=run_id,
+                    source=source,
+                    kind=kind,
+                    db_path=db_p,
+                    output_dir=out_p,
+                    evidence_dir=ev_p,
+                )
+                if downloaded is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Artifact not found"})
+                    return
+                body, content_type, filename = downloaded
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/api/trigger":
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+
+            try:
+                content_length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+                return
+            if content_length <= 0 or content_length > 65536:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid request body size"})
+                return
+
+            raw_body = self.rfile.read(content_length).decode("utf-8", errors="replace")
+            payload = _safe_json_loads(raw_body)
+            if not isinstance(payload, dict):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Body must be JSON object"})
+                return
+
+            scenario = str(payload.get("scenario") or "").strip()
+            use_llm = bool(payload.get("use_llm", True))
+            status, body = _trigger_scenario_run(
+                scenario=scenario,
+                use_llm=use_llm,
+                db_path=db_p,
+                output_dir=out_p,
+                evidence_dir=ev_p,
+            )
+            self._send_json(status, body)
 
     return DashboardHandler
 
@@ -631,6 +933,7 @@ def serve_dashboard(
     open_browser: bool = False,
 ) -> None:
     """Serve the live revenue squad observability dashboard over HTTP."""
+    _load_dotenv()
     handler_cls = make_handler(db_path=db_path, output_dir=output_dir, evidence_dir=evidence_dir)
     server = _ReusableThreadingHTTPServer((host, port), handler_cls)
     actual_port = server.server_address[1]
@@ -652,32 +955,34 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Verifiable Revenue Squad — Live Dashboard</title>
+  <title>Verifiable Revenue Squad — Pipeline &amp; Audit Workbench</title>
   <style>
     :root {
-      --bg: #0b1020;
-      --bg-elev: #11182c;
-      --bg-card: #161f38;
-      --bg-hover: #1d2948;
-      --border: #263354;
-      --border-soft: #1d2744;
-      --text: #eef2ff;
-      --text-muted: #93a3c7;
-      --text-dim: #66789e;
-      --accent: #60a5fa;
-      --accent-soft: rgba(96, 165, 250, 0.14);
-      --green: #34d399;
-      --green-soft: rgba(52, 211, 153, 0.14);
-      --amber: #fbbf24;
-      --amber-soft: rgba(251, 191, 36, 0.16);
-      --red: #f87171;
-      --red-soft: rgba(248, 113, 113, 0.15);
-      --purple: #c084fc;
-      --purple-soft: rgba(192, 132, 252, 0.15);
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #475569;
+      --text-dim: #64748b;
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #dc2626;
+      --rose-bg: #fef2f2;
+      --rose-border: #fecaca;
+      --cobalt: #2563eb;
+      --cobalt-bg: #eff6ff;
+      --cobalt-border: #bfdbfe;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-      --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      --radius: 12px;
-      --shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --radius: 10px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
 
     * { box-sizing: border-box; }
@@ -687,27 +992,28 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       background: var(--bg);
       color: var(--text);
       font-family: var(--sans);
-      font-size: 14px;
+      font-size: 13.5px;
       line-height: 1.5;
-      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
     }
 
-    .app-shell {
+    .app {
       display: grid;
-      grid-template-columns: 310px 1fr;
-      grid-template-rows: 62px 1fr;
+      grid-template-columns: 300px 1fr;
+      grid-template-rows: auto 1fr;
       min-height: 100vh;
     }
 
     .topbar {
       grid-column: 1 / -1;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 20px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 22px;
-      background: rgba(17, 24, 44, 0.94);
-      border-bottom: 1px solid var(--border);
-      backdrop-filter: blur(8px);
+      gap: 14px;
+      flex-wrap: wrap;
       position: sticky;
       top: 0;
       z-index: 30;
@@ -716,162 +1022,233 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     .brand {
       display: flex;
       align-items: center;
-      gap: 12px;
-      font-weight: 700;
-      font-size: 15px;
-      letter-spacing: -0.01em;
-    }
-
-    .brand-icon {
-      width: 32px;
-      height: 32px;
-      border-radius: 9px;
-      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
-      display: grid;
-      place-items: center;
-      box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
-    }
-
-    .brand-sub {
-      font-weight: 500;
-      font-size: 12px;
-      color: var(--text-muted);
-      margin-left: 6px;
-    }
-
-    .topbar-controls {
-      display: flex;
-      align-items: center;
       gap: 10px;
     }
 
-    .sync-meta {
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--text);
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--text);
+    }
+
+    .brand-sub {
       font-size: 12px;
+      color: var(--text-dim);
+      margin-left: 4px;
+    }
+
+    .launcher {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 5px 8px;
+      border-radius: 9px;
+    }
+
+    .launcher-label {
+      font-size: 11.5px;
+      font-weight: 600;
       color: var(--text-muted);
-      margin-right: 4px;
+      padding-left: 4px;
+    }
+
+    .ctrl-select, .ctrl-input {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      padding: 5px 9px;
+      font-size: 12.5px;
+      color: var(--text);
+      font-family: var(--sans);
+      outline: none;
+    }
+    .ctrl-select:focus, .ctrl-input:focus {
+      border-color: var(--cobalt);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+      padding: 0 4px;
     }
 
     .btn {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      color: var(--text);
-      border-radius: 8px;
-      padding: 6px 12px;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 7px;
       font-size: 12.5px;
       font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
       cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease;
+      text-decoration: none;
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
-    .btn:hover { background: var(--bg-hover); border-color: #3a4c7a; }
-    .btn.active {
-      border-color: rgba(52, 211, 153, 0.45);
-      background: var(--green-soft);
-      color: var(--green);
+    .btn:hover:not(:disabled) {
+      background: var(--surface-muted);
+      border-color: #94a3b8;
+    }
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .btn-primary {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #ffffff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #1d4ed8;
+      border-color: #1d4ed8;
+    }
+    .btn-live-on {
+      background: var(--emerald-bg);
+      border-color: var(--emerald-border);
+      color: var(--emerald);
     }
 
-    .live-dot {
-      width: 8px;
-      height: 8px;
+    .top-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sync-status {
+      font-size: 12px;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: var(--text-dim);
       display: inline-block;
     }
-    .btn.active .live-dot {
-      background: var(--green);
-      box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
-      animation: pulse-green 1.8s infinite;
+    .btn-live-on .dot {
+      background: var(--emerald);
+      animation: pulse-dot 1.8s infinite;
     }
-
-    @keyframes pulse-green {
-      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
-      70% { box-shadow: 0 0 0 7px rgba(52, 211, 153, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    @keyframes pulse-dot {
+      0% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.5); }
+      70% { box-shadow: 0 0 0 6px rgba(5, 150, 105, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0); }
     }
-
     @keyframes pulse-amber {
-      0% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.65); }
-      70% { box-shadow: 0 0 0 7px rgba(251, 191, 36, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0); }
+      0% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.5); }
+      70% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0); }
     }
 
     .sidebar {
-      background: var(--bg-elev);
+      background: var(--surface);
       border-right: 1px solid var(--border);
-      padding: 16px 14px;
-      overflow-y: auto;
-      max-height: calc(100vh - 62px);
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: calc(100vh - 59px);
       position: sticky;
-      top: 62px;
+      top: 59px;
+      overflow-y: auto;
     }
 
-    .sidebar-search {
-      width: 100%;
-      background: var(--bg);
-      border: 1px solid var(--border);
+    .seg-group {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--surface-muted);
+      padding: 3px;
       border-radius: 8px;
-      padding: 8px 10px;
-      color: var(--text);
-      font-size: 12.5px;
-      margin-bottom: 14px;
-      outline: none;
+      border: 1px solid var(--border);
+      gap: 2px;
     }
-    .sidebar-search:focus { border-color: var(--accent); }
-
-    .group-label {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-dim);
-      margin: 12px 4px 8px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-
-    .run-item {
-      border: 1px solid transparent;
-      background: rgba(22, 31, 56, 0.55);
-      border-radius: 10px;
-      padding: 10px 11px;
-      margin-bottom: 7px;
+    .seg-btn {
+      border: none;
+      background: transparent;
+      border-radius: 6px;
+      padding: 5px 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
       cursor: pointer;
-      transition: all 0.14s ease;
     }
-    .run-item:hover {
-      background: var(--bg-hover);
-      border-color: var(--border);
-    }
-    .run-item.selected {
-      background: var(--accent-soft);
-      border-color: rgba(96, 165, 250, 0.55);
+    .seg-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: var(--shadow-sm);
     }
 
-    .run-item-top {
+    .run-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .run-card {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 9px;
+      padding: 9px 11px;
+      cursor: pointer;
+      transition: border-color 0.12s ease, background 0.12s ease;
+    }
+    .run-card:hover {
+      background: var(--bg);
+      border-color: var(--border-strong);
+    }
+    .run-card.selected {
+      background: var(--cobalt-bg);
+      border-color: var(--cobalt);
+    }
+
+    .run-card-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 5px;
+      gap: 6px;
     }
-
-    .run-id {
+    .run-card-id {
       font-weight: 650;
       font-size: 13px;
-      white-space: nowrap;
+      color: var(--text);
       overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
-
-    .run-item-meta {
+    .run-card-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 4px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 11.5px;
-      color: var(--text-muted);
       gap: 6px;
     }
 
@@ -879,24 +1256,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.04em;
-      padding: 2px 8px;
+      padding: 2px 7px;
       border-radius: 999px;
-      text-transform: uppercase;
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: 0.02em;
       white-space: nowrap;
+      border: 1px solid transparent;
     }
-    .pill-accepted, .pill-compatible, .pill-passed {
-      background: var(--green-soft);
-      color: var(--green);
-      border: 1px solid rgba(52, 211, 153, 0.3);
-    }
-    .pill-running, .pill-adapted, .pill-repaired {
-      background: var(--amber-soft);
-      color: var(--amber);
-      border: 1px solid rgba(251, 191, 36, 0.35);
-    }
+    .pill-emerald { background: var(--emerald-bg); color: var(--emerald); border-color: var(--emerald-border); }
+    .pill-amber { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+    .pill-rose { background: var(--rose-bg); color: var(--rose); border-color: var(--rose-border); }
+    .pill-cobalt { background: var(--cobalt-bg); color: var(--cobalt); border-color: var(--cobalt-border); }
+    .pill-neutral { background: var(--surface-muted); color: var(--text-muted); border-color: var(--border); }
+
     .pill-running::before {
       content: "";
       width: 6px;
@@ -905,208 +1278,308 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       background: var(--amber);
       animation: pulse-amber 1.4s infinite;
     }
-    .pill-refused, .pill-rejected, .pill-breaking, .pill-failed {
-      background: var(--red-soft);
-      color: var(--red);
-      border: 1px solid rgba(248, 113, 113, 0.35);
-    }
-    .pill-ambiguous, .pill-info {
-      background: var(--purple-soft);
-      color: var(--purple);
-      border: 1px solid rgba(192, 132, 252, 0.35);
-    }
-    .pill-neutral {
-      background: rgba(147, 163, 199, 0.14);
-      color: var(--text-muted);
-      border: 1px solid rgba(147, 163, 199, 0.25);
-    }
 
     .main {
-      padding: 22px 26px 40px;
-      overflow-x: hidden;
-      max-width: 1520px;
+      padding: 18px 22px 36px;
+      max-width: 1480px;
       width: 100%;
-    }
-
-    .empty-state {
-      border: 1px dashed var(--border);
-      border-radius: var(--radius);
-      padding: 48px 24px;
-      text-align: center;
-      color: var(--text-muted);
-      background: var(--bg-elev);
-    }
-
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-      gap: 12px;
-      margin-bottom: 18px;
-    }
-
-    .kpi-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 13px 15px;
-      box-shadow: var(--shadow);
-    }
-    .kpi-label {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--text-dim);
-      margin-bottom: 6px;
-    }
-    .kpi-val {
-      font-size: 20px;
-      font-weight: 750;
-      letter-spacing: -0.02em;
       display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .kpi-sub {
-      font-size: 11.5px;
-      color: var(--text-muted);
-      margin-top: 4px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
+      flex-direction: column;
+      gap: 16px;
     }
 
-    .refusal-banner {
-      background: rgba(248, 113, 113, 0.1);
-      border: 1px solid rgba(248, 113, 113, 0.42);
-      border-radius: var(--radius);
-      padding: 13px 16px;
-      margin-bottom: 18px;
-      display: flex;
-      align-items: flex-start;
-      gap: 12px;
-    }
-    .refusal-banner-title {
-      font-weight: 700;
-      color: var(--red);
-      margin-bottom: 2px;
-    }
-    .refusal-banner-body {
-      color: #fecaca;
-      font-size: 13px;
-    }
-
-    .section-card {
-      background: var(--bg-card);
+    .card {
+      background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 16px 18px;
-      margin-bottom: 18px;
-      box-shadow: var(--shadow);
+      box-shadow: var(--shadow-sm);
     }
-    .section-title {
-      font-size: 13px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--text-muted);
-      margin: 0 0 12px;
+
+    .card-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-    }
-
-    .pipeline-flow {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: 10px;
-      align-items: stretch;
-    }
-
-    .pipe-node {
-      position: relative;
-      border-radius: 10px;
-      padding: 12px 12px;
-      border: 1px solid var(--border);
-      background: var(--bg-elev);
-      cursor: pointer;
-      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
-    }
-    .pipe-node:hover {
-      transform: translateY(-1px);
-      border-color: #415588;
-    }
-    .pipe-node.completed {
-      border-color: rgba(52, 211, 153, 0.45);
-      background: rgba(52, 211, 153, 0.08);
-    }
-    .pipe-node.active {
-      border-color: rgba(251, 191, 36, 0.7);
-      background: rgba(251, 191, 36, 0.1);
-      box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.25);
-    }
-    .pipe-node.refused {
-      border-color: rgba(248, 113, 113, 0.65);
-      background: rgba(248, 113, 113, 0.1);
-    }
-    .pipe-node.repaired {
-      border-color: rgba(96, 165, 250, 0.6);
-      background: rgba(96, 165, 250, 0.09);
-    }
-    .pipe-step {
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--text-dim);
-      text-transform: uppercase;
-      margin-bottom: 4px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .pipe-name {
-      font-weight: 700;
-      font-size: 13px;
-      margin-bottom: 4px;
-    }
-    .pipe-detail {
-      font-size: 11.5px;
-      color: var(--text-muted);
-    }
-
-    .tabs {
-      display: flex;
-      gap: 6px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 16px;
+      margin-bottom: 12px;
       flex-wrap: wrap;
     }
-    .tab-btn {
-      background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
-      color: var(--text-muted);
-      padding: 10px 14px;
+    .card-title {
       font-size: 13px;
-      font-weight: 650;
-      cursor: pointer;
-      transition: color 0.15s ease, border-color 0.15s ease;
+      font-weight: 700;
+      color: var(--text);
+      margin: 0;
     }
-    .tab-btn:hover { color: var(--text); }
-    .tab-btn.active {
-      color: var(--accent);
-      border-bottom-color: var(--accent);
+    .card-subtitle {
+      font-size: 12px;
+      color: var(--text-dim);
     }
 
-    .tab-panel { display: none; }
-    .tab-panel.active { display: block; }
+    .hero-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .hero-id {
+      font-size: 18px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    .hero-verdict {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--emerald);
+      border-radius: 8px;
+      padding: 10px 13px;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      margin-bottom: 14px;
+    }
+    .hero-verdict.refused { border-left-color: var(--rose); background: var(--rose-bg); color: #7f1d1d; }
+    .hero-verdict.running { border-left-color: var(--amber); background: var(--amber-bg); color: #78350f; }
 
-    .grid-2 {
+    .metric-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .metric-item-label {
+      font-size: 11px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-dim);
+      margin-bottom: 3px;
+    }
+    .metric-item-val {
+      font-size: 18px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .metric-item-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .pipeline-strip {
+      display: grid;
+      grid-template-columns: 1fr 22px 1fr 22px 1fr 22px 1fr;
+      gap: 6px;
+      align-items: stretch;
+    }
+    .pipe-arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-dim);
+      font-size: 16px;
+      font-weight: 600;
+      user-select: none;
+    }
+    .stage-box {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: 9px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .stage-box.done { background: var(--surface); border-color: var(--emerald-border); }
+    .stage-box.active { background: var(--amber-bg); border-color: var(--amber); }
+    .stage-box.refused { background: var(--rose-bg); border-color: var(--rose-border); }
+    .stage-box.repaired { background: var(--cobalt-bg); border-color: var(--cobalt-border); }
+
+    .stage-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .stage-name {
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .stage-text {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .chip {
+      font-family: var(--mono);
+      font-size: 11px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 6px;
+      color: var(--text-secondary);
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
       gap: 16px;
+      align-items: start;
+    }
+    .col-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .feed {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .feed-item {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: 8px;
+      padding: 9px 11px;
+    }
+    .feed-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .feed-title {
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+    .feed-time {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      white-space: nowrap;
+    }
+    .feed-desc {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    details.raw-toggle {
+      margin-top: 6px;
+    }
+    details.raw-toggle summary {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--cobalt);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    pre.code {
+      margin: 6px 0 0;
+      padding: 10px 12px;
+      background: #0f172a;
+      color: #f1f5f9;
+      border-radius: 7px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .bar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .bar-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bar-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      gap: 8px;
+    }
+    .bar-track {
+      height: 9px;
+      background: var(--surface-muted);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--cobalt);
+      border-radius: 999px;
+    }
+
+    .checklist {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .check-row {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+    .check-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-size: 11.5px;
+      font-weight: 800;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .check-icon.pass { background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border); }
+    .check-icon.fail { background: var(--rose-bg); color: var(--rose); border: 1px solid var(--rose-border); }
+
+    .signoff-quote {
+      background: var(--emerald-bg);
+      border: 1px solid var(--emerald-border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 12px;
+      color: #064e3b;
+      margin-top: 4px;
+    }
+    .signoff-quote.rejected {
+      background: var(--rose-bg);
+      border-color: var(--rose-border);
+      color: #7f1d1d;
     }
 
     table {
@@ -1116,187 +1589,143 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
     th, td {
       text-align: left;
-      padding: 9px 10px;
-      border-bottom: 1px solid var(--border-soft);
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
       vertical-align: top;
     }
     th {
       font-size: 11px;
       font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.04em;
       color: var(--text-dim);
-      background: rgba(11, 16, 32, 0.38);
+      background: var(--bg);
     }
     th.sortable { cursor: pointer; user-select: none; }
     th.sortable:hover { color: var(--text); }
-    tr:hover td { background: rgba(255, 255, 255, 0.02); }
-
-    .mono { font-family: var(--mono); font-size: 12px; }
+    tr:hover td { background: #f8fafc; }
     .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--mono); font-size: 12px; }
 
-    .audit-box {
-      border-radius: 10px;
-      padding: 14px 16px;
-      margin-bottom: 16px;
-      border: 1px solid rgba(52, 211, 153, 0.35);
-      background: rgba(52, 211, 153, 0.08);
-    }
-    .audit-box.rejected {
-      border-color: rgba(248, 113, 113, 0.4);
-      background: rgba(248, 113, 113, 0.09);
-    }
-
-    pre.code-block {
-      margin: 0;
-      padding: 13px 15px;
-      background: #090d1a;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      font-family: var(--mono);
-      font-size: 12px;
-      color: #dbeafe;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    .timeline {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .trace-item {
-      border: 1px solid var(--border);
-      background: var(--bg-elev);
-      border-radius: 10px;
-      padding: 10px 13px;
-    }
-    .trace-head {
+    .toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
+      margin-bottom: 10px;
       flex-wrap: wrap;
     }
-    .trace-left {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .trace-time {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--text-dim);
-    }
-    details.trace-details {
-      margin-top: 8px;
-    }
-    details.trace-details summary {
-      cursor: pointer;
-      font-size: 12px;
-      color: var(--accent);
-      user-select: none;
-    }
-
-    .table-toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 12px;
-      flex-wrap: wrap;
-    }
-    .input-ctrl, .select-ctrl {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 7px 10px;
-      color: var(--text);
-      font-size: 12.5px;
-      outline: none;
-    }
-    .input-ctrl:focus, .select-ctrl:focus { border-color: var(--accent); }
     .pager {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-top: 12px;
+      margin-top: 10px;
       font-size: 12px;
       color: var(--text-muted);
-      gap: 10px;
       flex-wrap: wrap;
+      gap: 8px;
     }
 
-    .tool-card {
-      border: 1px solid var(--border);
-      background: var(--bg-elev);
-      border-radius: 10px;
-      padding: 10px 12px;
-      margin-bottom: 8px;
+    .empty-box {
+      border: 1px dashed var(--border-strong);
+      border-radius: 9px;
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--text-dim);
+      background: var(--bg);
+      font-size: 13px;
     }
 
-    @media (max-width: 980px) {
-      .app-shell {
-        grid-template-columns: 1fr;
-        grid-template-rows: 62px auto 1fr;
-      }
-      .sidebar {
-        position: static;
-        max-height: 280px;
-        border-right: none;
-        border-bottom: 1px solid var(--border);
-      }
-      .pipeline-flow {
-        grid-template-columns: 1fr;
-      }
+    .toast-err {
+      background: var(--rose-bg);
+      color: var(--rose);
+      border: 1px solid var(--rose-border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+      display: none;
+    }
+
+    @media (max-width: 1120px) {
+      .pipeline-strip { grid-template-columns: 1fr; }
+      .pipe-arrow { display: none; }
+      .workspace-grid { grid-template-columns: 1fr; }
+      .metric-strip { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 860px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { position: static; max-height: 280px; border-right: none; border-bottom: 1px solid var(--border); }
     }
   </style>
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 3v18h18"></path>
-            <path d="m7 14 4-4 4 3 5-6"></path>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
         </div>
-        <span>Verifiable Revenue Squad</span>
-        <span class="brand-sub">Pipeline &amp; Audit Telemetry</span>
+        <div>
+          <span class="brand-title">Verifiable Revenue Squad</span>
+          <span class="brand-sub">Audit &amp; Pipeline Monitor</span>
+        </div>
       </div>
-      <div class="topbar-controls">
-        <span id="syncMeta" class="sync-meta">Connecting...</span>
-        <button id="autoRefreshBtn" class="btn active" type="button" title="Toggle 2s live polling">
-          <span class="live-dot"></span>
-          <span id="autoRefreshLabel">Live 2s: ON</span>
+
+      <div class="launcher">
+        <span class="launcher-label">Run Live</span>
+        <select id="scenarioSelect" class="ctrl-select" aria-label="Select scenario">
+          <option value="2024-01">2024-01 (Real TLC)</option>
+          <option value="2025-01">2025-01 (Real TLC)</option>
+          <option value="demo-drift">Demo: Unseen Drift (LLM)</option>
+          <option value="demo-refusal">Demo: Breaking Refusal</option>
+        </select>
+        <label class="check-label">
+          <input id="useLlmCheck" type="checkbox" checked />
+          <span>Use LLM (gpt-6-luna)</span>
+        </label>
+        <button id="runLiveBtn" class="btn btn-primary" type="button">Run Live</button>
+      </div>
+
+      <div class="top-right">
+        <span id="syncStatus" class="sync-status">Connecting…</span>
+        <button id="liveToggleBtn" class="btn btn-live-on" type="button">
+          <span class="dot"></span>
+          <span id="liveToggleLabel">Auto-refresh</span>
         </button>
         <button id="manualRefreshBtn" class="btn" type="button">Refresh</button>
       </div>
     </header>
 
     <aside class="sidebar">
-      <input id="runFilter" class="sidebar-search" type="search" placeholder="Filter runs by ID, month, status..." />
-      <div id="sidebarContent">
-        <div class="empty-state" style="padding: 24px 12px;">Loading runs...</div>
+      <div class="seg-group" role="tablist" aria-label="Filter run source">
+        <button class="seg-btn active" data-source-filter="all" type="button">All</button>
+        <button class="seg-btn" data-source-filter="live" type="button">Live SQLite</button>
+        <button class="seg-btn" data-source-filter="evidence" type="button">Evidence</button>
+      </div>
+      <input id="sidebarSearch" class="ctrl-input" type="search" placeholder="Filter by ID, month, status…" />
+      <div id="runList" class="run-list">
+        <div class="empty-box">Loading runs…</div>
       </div>
     </aside>
 
-    <main class="main" id="mainContent">
-      <div class="empty-state">Select a run from the sidebar to inspect live pipeline state, verification checks, trace events, and grouped revenue.</div>
+    <main class="main">
+      <div id="launcherAlert" class="toast-err"></div>
+      <div id="mainContent">
+        <div class="empty-box">Select a run from the left sidebar or launch a live run above.</div>
+      </div>
     </main>
   </div>
 
   <script>
     const state = {
       runs: [],
-      selected: null, // { id, source }
+      selected: null,
       detail: null,
       autoRefresh: true,
-      activeTab: 'drift',
-      filterText: '',
+      sourceFilter: 'all',
+      searchText: '',
       rowsQuery: '',
       rowsBorough: 'ALL',
       rowsSortKey: 'revenue_usd',
@@ -1304,13 +1733,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       rowsPage: 1,
       rowsPageSize: 100,
       pollTimer: null,
+      lastSidebarSig: '',
+      lastDetailSig: '',
     };
 
     const usdFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const costFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6 });
     const intFmt = new Intl.NumberFormat('en-US');
 
-    function escapeHtml(val) {
+    function esc(val) {
       if (val === null || val === undefined) return '';
       return String(val)
         .replace(/&/g, '&amp;')
@@ -1320,31 +1751,48 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         .replace(/'/g, '&#39;');
     }
 
-    function pillClass(status) {
+    function statusTone(status) {
       const s = String(status || '').toUpperCase();
-      if (s === 'ACCEPTED' || s === 'COMPATIBLE' || s === 'PASSED' || s === 'COMPLETED') return 'pill-accepted';
-      if (s === 'RUNNING' || s === 'ADAPTED' || s === 'REPAIRED' || s === 'REPAIRING') return 'pill-running';
-      if (s === 'REFUSED' || s === 'REJECTED' || s === 'BREAKING' || s === 'FAILED') return 'pill-refused';
-      if (s === 'AMBIGUOUS') return 'pill-ambiguous';
+      if (['ACCEPTED', 'COMPATIBLE', 'COMPLETED', 'PASSED', 'DONE'].includes(s)) return 'pill-emerald';
+      if (['RUNNING', 'ADAPTED', 'REPAIRED', 'REPAIRING'].includes(s)) return 'pill-amber';
+      if (['REFUSED', 'REJECTED', 'BREAKING', 'FAILED'].includes(s)) return 'pill-rose';
+      if (['AMBIGUOUS'].includes(s)) return 'pill-cobalt';
       return 'pill-neutral';
     }
 
-    function fmtTime(ts) {
+    function fmtShortTime(ts) {
+      if (!ts) return '—';
+      const d = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
+      if (Number.isNaN(d.getTime())) return String(ts);
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    function fmtFullTime(ts) {
       if (!ts) return '—';
       const d = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
       if (Number.isNaN(d.getTime())) return String(ts);
       return d.toLocaleString();
     }
 
-    function fmtCost(cost) {
-      if (cost === null || cost === undefined) return '$0.0000';
-      return costFmt.format(Number(cost) || 0);
+    function sourceLabel(src) {
+      if (src === 'live') return 'Live SQLite';
+      if (src === 'runs') return 'Local Runs';
+      if (src === 'evidence') return 'Evidence';
+      return src || 'Unknown';
     }
 
-    async function fetchJson(url) {
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.json();
+    async function fetchJson(url, opts) {
+      const res = await fetch(url, { cache: 'no-store', ...(opts || {}) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function scheduleNextPoll() {
+      if (state.pollTimer) clearTimeout(state.pollTimer);
+      if (!state.autoRefresh) return;
+      const anyRunning = state.runs.some(r => r.status === 'RUNNING') || (state.detail && state.detail.run && state.detail.run.status === 'RUNNING');
+      state.pollTimer = setTimeout(refreshAll, anyRunning ? 500 : 2000);
     }
 
     async function refreshAll() {
@@ -1356,8 +1804,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           const preferred = state.runs.find(r => r.status === 'RUNNING') || state.runs[0];
           state.selected = { id: preferred.id, source: preferred.source };
         } else if (state.selected) {
-          const exists = state.runs.some(r => r.id === state.selected.id && r.source === state.selected.source);
-          if (!exists && state.runs.length > 0) {
+          const stillThere = state.runs.some(r => r.id === state.selected.id && r.source === state.selected.source);
+          if (!stillThere && state.runs.length > 0) {
             state.selected = { id: state.runs[0].id, source: state.runs[0].source };
           }
         }
@@ -1366,500 +1814,542 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
         if (state.selected) {
           const qs = new URLSearchParams({ id: state.selected.id, source: state.selected.source });
-          state.detail = await fetchJson(`/api/run?${qs.toString()}`);
-          renderMain();
+          const detail = await fetchJson(`/api/run?${qs.toString()}`);
+          state.detail = detail;
+          const sig = JSON.stringify([
+            detail.run.id,
+            detail.run.source,
+            detail.run.status,
+            detail.run.current_stage,
+            detail.run.updated_at,
+            detail.run.repair_attempts,
+            (detail.events || []).length,
+            (detail.rows || []).length,
+            detail.report && detail.report.verification && detail.report.verification.status,
+          ]);
+          if (sig !== state.lastDetailSig) {
+            state.lastDetailSig = sig;
+            renderMain();
+          }
         } else {
           state.detail = null;
-          document.getElementById('mainContent').innerHTML = '<div class="empty-state">No runs found in SQLite or evidence directories yet.</div>';
+          state.lastDetailSig = '';
+          document.getElementById('mainContent').innerHTML = '<div class="empty-box">No runs found yet. Click <strong>Run Live</strong> above to execute a pipeline run.</div>';
         }
 
-        document.getElementById('syncMeta').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+        const fast = state.runs.some(r => r.status === 'RUNNING');
+        document.getElementById('syncStatus').textContent = `${fast ? 'Live 0.5s' : 'Synced'} · ${new Date().toLocaleTimeString()}`;
       } catch (err) {
-        document.getElementById('syncMeta').textContent = `Sync error: ${err.message}`;
+        document.getElementById('syncStatus').textContent = `Sync error: ${err.message}`;
+      } finally {
+        scheduleNextPoll();
       }
     }
 
-    function selectRun(id, source) {
-      state.selected = { id, source };
-      state.rowsPage = 1;
-      renderSidebar();
-      refreshAll();
-    }
-
-    function renderSidebar() {
-      const container = document.getElementById('sidebarContent');
-      const q = state.filterText.trim().toLowerCase();
+    function renderSidebar(force = false) {
+      const q = state.searchText.trim().toLowerCase();
       const filtered = state.runs.filter(r => {
+        if (state.sourceFilter === 'live' && r.source === 'evidence') return false;
+        if (state.sourceFilter === 'evidence' && r.source !== 'evidence') return false;
         if (!q) return true;
-        return [r.id, r.month, r.status, r.current_stage, r.source]
-          .some(v => String(v || '').toLowerCase().includes(q));
+        return [r.id, r.month, r.status, r.current_stage, r.source].some(v => String(v || '').toLowerCase().includes(q));
       });
 
-      const liveRuns = filtered.filter(r => r.source === 'live' || r.source === 'runs');
-      const evidenceRuns = filtered.filter(r => r.source === 'evidence');
+      const sig = JSON.stringify([filtered.map(r => [r.id, r.source, r.status, r.current_stage, r.updated_at, r.revenue_usd]), state.selected]);
+      if (!force && sig === state.lastSidebarSig) return;
+      state.lastSidebarSig = sig;
 
-      const renderGroup = (title, items) => {
-        if (items.length === 0) {
-          return `<div class="group-label"><span>${escapeHtml(title)}</span><span>0</span></div>
-                  <div style="font-size:12px;color:var(--text-dim);padding:4px 6px 10px;">None matching</div>`;
-        }
-        return `<div class="group-label"><span>${escapeHtml(title)}</span><span>${items.length}</span></div>` +
-          items.map(r => {
-            const isSel = state.selected && state.selected.id === r.id && state.selected.source === r.source;
-            const monthLabel = r.month ? escapeHtml(r.month) : '—';
-            const stageLabel = escapeHtml(r.current_stage || '—');
-            return `
-              <div class="run-item ${isSel ? 'selected' : ''}" data-run-id="${escapeHtml(r.id)}" data-run-source="${escapeHtml(r.source)}">
-                <div class="run-item-top">
-                  <span class="run-id" title="${escapeHtml(r.id)}">${escapeHtml(r.id)}</span>
-                  <span class="pill ${pillClass(r.status)}">${escapeHtml(r.status)}</span>
-                </div>
-                <div class="run-item-meta">
-                  <span>${monthLabel} · ${stageLabel}</span>
-                  <span class="mono">${fmtCost(r.total_cost_usd)}</span>
-                </div>
-              </div>
-            `;
-          }).join('');
-      };
-
-      container.innerHTML = renderGroup('Live / Local Runs', liveRuns) + renderGroup('Evidence Runs', evidenceRuns);
-      container.querySelectorAll('.run-item').forEach(el => {
-        el.addEventListener('click', () => {
-          selectRun(el.getAttribute('data-run-id'), el.getAttribute('data-run-source'));
-        });
-      });
-    }
-
-    function derivePipelineNodes(run, report, trace) {
-      const stage = String(run.current_stage || '').toUpperCase();
-      const status = String(run.status || '').toUpperCase();
-      const repairs = Number(run.repair_attempts || 0);
-      const events = Array.isArray(trace) ? trace : [];
-      const hasStage = (s) => events.some(e => String(e.stage || '').toUpperCase() === s);
-      const hasEvent = (ev) => events.some(e => String(e.event || '').toUpperCase() === ev);
-
-      const profileDone = Boolean(report.profile) || ['PROFILED', 'DRIFT_CHECKED', 'CANONICALIZED', 'REPAIRING', 'COMPLETED', 'REFUSED'].includes(stage) || hasEvent('PROFILE_COMPLETED');
-      const driftObj = report.drift_decision || report.drift;
-      const driftDone = Boolean(driftObj) || ['DRIFT_CHECKED', 'CANONICALIZED', 'REPAIRING', 'COMPLETED', 'REFUSED'].includes(stage) || hasStage('DRIFT');
-      const driftRefused = status === 'REFUSED' && (!driftObj || !['COMPATIBLE', 'ADAPTED'].includes(String(driftObj.status || '').toUpperCase()));
-
-      const queryDone = Boolean(report.generated_sql) || Boolean(report.rows && report.rows.length) || hasStage('QUERY') || ['CANONICALIZED', 'COMPLETED'].includes(stage);
-      const verifyObj = report.verification;
-      const verifyDone = Boolean(verifyObj) || hasStage('VERIFY') || status === 'ACCEPTED';
-      const verifyRejected = verifyObj && String(verifyObj.status || '').toUpperCase() === 'REJECTED';
-
-      const isRunning = status === 'RUNNING';
-
-      const nodes = [
-        {
-          step: '1. ProfilerAgent',
-          tab: 'drift',
-          detail: profileDone ? `${intFmt.format((report.profile && report.profile.row_count) || run.source_rows || 0)} rows profiled` : 'Inspecting Parquet schema',
-          state: profileDone ? 'completed' : (isRunning ? 'active' : 'pending'),
-          badge: profileDone ? 'Done' : (isRunning ? 'Running' : 'Pending'),
-        },
-        {
-          step: '2. DriftAnalystAgent',
-          tab: 'drift',
-          detail: driftObj ? `${driftObj.status}${driftObj.llm_used ? ' (LLM)' : ' (Rules)'}` : 'Checking schema contract',
-          state: driftRefused ? 'refused' : (driftDone ? 'completed' : (isRunning && profileDone ? 'active' : 'pending')),
-          badge: driftObj ? driftObj.status : (isRunning && profileDone ? 'Running' : 'Pending'),
-        },
-        {
-          step: '3. QueryBuilderAgent',
-          tab: 'verifier',
-          detail: repairs > 0 ? `Repaired ${repairs}x · SQL ready` : (queryDone ? 'Canonical view & SQL built' : 'Awaiting drift approval'),
-          state: (isRunning && (stage === 'REPAIRING' || (driftDone && !queryDone)))
-            ? 'active'
-            : (repairs > 0 ? 'repaired' : (queryDone ? 'completed' : 'pending')),
-          badge: repairs > 0 ? `${repairs} Repair${repairs > 1 ? 's' : ''}` : (queryDone ? 'Built' : 'Pending'),
-        },
-        {
-          step: '4. IndependentVerifierAgent',
-          tab: 'verifier',
-          detail: verifyObj ? `${(verifyObj.checks || []).filter(c => c.passed).length}/${(verifyObj.checks || []).length} checks passed` : 'Independent DuckDB + LLM audit',
-          state: verifyRejected ? 'refused' : (verifyDone ? 'completed' : (isRunning && queryDone ? 'active' : 'pending')),
-          badge: verifyObj ? verifyObj.status : (isRunning && queryDone ? 'Running' : 'Pending'),
-        },
-        {
-          step: '5. Publish / Refusal',
-          tab: status === 'REFUSED' ? 'trace' : 'revenue',
-          detail: status === 'ACCEPTED' ? 'Report & CSV published' : (status === 'REFUSED' ? 'Output safely refused' : 'Awaiting verification'),
-          state: status === 'ACCEPTED' ? 'completed' : (status === 'REFUSED' ? 'refused' : (isRunning && verifyDone ? 'active' : 'pending')),
-          badge: status,
-        },
-      ];
-      return nodes;
-    }
-
-    function renderMain() {
-      const detail = state.detail;
-      if (!detail || !detail.run) return;
-      const run = detail.run;
-      const report = detail.report || {};
-      const trace = detail.trace || detail.events || [];
-      const rows = detail.rows || report.rows || [];
-      const usage = report.llm_usage || {};
-      const drift = report.drift_decision || report.drift || null;
-      const verification = report.verification || null;
-      const profile = report.profile || null;
-
-      const modelBadge = report.model || usage.model || (Number(run.llm_calls || usage.llm_calls || 0) > 0
-        ? `LLM · ${run.llm_calls || usage.llm_calls} calls`
-        : 'Deterministic');
-
-      const revenueVal = run.revenue_usd !== null && run.revenue_usd !== undefined
-        ? usdFmt.format(Number(run.revenue_usd))
-        : '—';
-      const rowsVal = run.source_rows !== null && run.source_rows !== undefined
-        ? intFmt.format(Number(run.source_rows))
-        : '—';
-
-      const refusalBanner = run.status === 'REFUSED' && (run.refusal_reason || report.refusal_reason)
-        ? `<div class="refusal-banner">
-             <span class="pill pill-refused">REFUSED</span>
-             <div>
-               <div class="refusal-banner-title">Pipeline Refused Output</div>
-               <div class="refusal-banner-body">${escapeHtml(run.refusal_reason || report.refusal_reason)}</div>
-             </div>
-           </div>`
-        : '';
-
-      const nodes = derivePipelineNodes(run, report, trace);
-      const flowHtml = nodes.map(n => `
-        <div class="pipe-node ${n.state}" data-jump-tab="${n.tab}">
-          <div class="pipe-step">
-            <span>${escapeHtml(n.step.split('.')[0])}</span>
-            <span class="pill ${pillClass(n.badge)}">${escapeHtml(n.badge)}</span>
-          </div>
-          <div class="pipe-name">${escapeHtml(n.step.replace(/^\d+\.\s*/, ''))}</div>
-          <div class="pipe-detail">${escapeHtml(n.detail)}</div>
-        </div>
-      `).join('');
-
-      const main = document.getElementById('mainContent');
-      main.innerHTML = `
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">Status</div>
-            <div class="kpi-val"><span class="pill ${pillClass(run.status)}">${escapeHtml(run.status)}</span></div>
-            <div class="kpi-sub">Stage: <span class="mono">${escapeHtml(run.current_stage || '—')}</span> · ${escapeHtml(run.source)}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Month</div>
-            <div class="kpi-val">${escapeHtml(run.month || '—')}</div>
-            <div class="kpi-sub">Run: <span class="mono">${escapeHtml(run.id)}</span></div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Revenue (USD)</div>
-            <div class="kpi-val">${revenueVal}</div>
-            <div class="kpi-sub">${rows.length ? `${intFmt.format(rows.length)} grouped rows` : 'No grouped output'}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Source Rows</div>
-            <div class="kpi-val">${rowsVal}</div>
-            <div class="kpi-sub">${profile ? `${(profile.columns || []).length} columns profiled` : 'Awaiting profile'}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Repair Attempts</div>
-            <div class="kpi-val">${intFmt.format(run.repair_attempts || 0)} <span style="font-size:12px;color:var(--text-dim);font-weight:500;">/ 2 max</span></div>
-            <div class="kpi-sub">${(run.repair_attempts || 0) > 0 ? 'Self-healing invoked' : 'Clean first pass'}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Steps</div>
-            <div class="kpi-val">${intFmt.format(run.step_count || 0)}</div>
-            <div class="kpi-sub">Events logged: ${intFmt.format(trace.length)}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Tokens &amp; Cost</div>
-            <div class="kpi-val">${fmtCost(run.total_cost_usd)}</div>
-            <div class="kpi-sub">
-              <span>${intFmt.format(run.total_tokens || 0)} tok</span>
-              <span class="pill pill-info">${escapeHtml(modelBadge)}</span>
-            </div>
-          </div>
-        </div>
-
-        ${refusalBanner}
-
-        <div class="section-card">
-          <div class="section-title">
-            <span>Pipeline Execution Flow</span>
-            <span style="font-size:11.5px;text-transform:none;font-weight:500;color:var(--text-dim);">Click any stage to jump to details</span>
-          </div>
-          <div class="pipeline-flow">${flowHtml}</div>
-        </div>
-
-        <div class="tabs">
-          <button class="tab-btn ${state.activeTab === 'drift' ? 'active' : ''}" data-tab="drift">Schema &amp; Drift</button>
-          <button class="tab-btn ${state.activeTab === 'verifier' ? 'active' : ''}" data-tab="verifier">Independent Verifier &amp; Audit</button>
-          <button class="tab-btn ${state.activeTab === 'trace' ? 'active' : ''}" data-tab="trace">Live Execution Trace (${trace.length})</button>
-          <button class="tab-btn ${state.activeTab === 'revenue' ? 'active' : ''}" data-tab="revenue">Revenue by Zone &amp; Payment (${rows.length})</button>
-        </div>
-
-        <div id="tab-drift" class="tab-panel ${state.activeTab === 'drift' ? 'active' : ''}">
-          ${renderDriftTab(drift, profile)}
-        </div>
-        <div id="tab-verifier" class="tab-panel ${state.activeTab === 'verifier' ? 'active' : ''}">
-          ${renderVerifierTab(verification, report.generated_sql)}
-        </div>
-        <div id="tab-trace" class="tab-panel ${state.activeTab === 'trace' ? 'active' : ''}">
-          ${renderTraceTab(trace)}
-        </div>
-        <div id="tab-revenue" class="tab-panel ${state.activeTab === 'revenue' ? 'active' : ''}">
-          ${renderRevenueTab(rows)}
-        </div>
-      `;
-
-      main.querySelectorAll('.tab-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.activeTab = btn.getAttribute('data-tab');
-          renderMain();
-        });
-      });
-
-      main.querySelectorAll('.pipe-node').forEach(node => {
-        node.addEventListener('click', () => {
-          state.activeTab = node.getAttribute('data-jump-tab');
-          renderMain();
-        });
-      });
-
-      bindRevenueHandlers(rows);
-      bindCopySqlHandler(report.generated_sql);
-    }
-
-    function renderDriftTab(drift, profile) {
-      if (!drift && !profile) {
-        return '<div class="empty-state">Schema profile and drift analysis have not completed yet.</div>';
+      const listEl = document.getElementById('runList');
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="empty-box">No matching runs</div>';
+        return;
       }
 
-      const mappingEntries = drift && drift.mapping ? Object.entries(drift.mapping) : [];
-      const reasons = drift && Array.isArray(drift.reasons) ? drift.reasons : [];
-      const toolCalls = drift && Array.isArray(drift.tool_calls) ? drift.tool_calls : [];
-
-      const mappingRows = mappingEntries.length
-        ? mappingEntries.map(([k, v]) => `<tr><td class="mono">${escapeHtml(k)}</td><td class="mono">${escapeHtml(v)}</td></tr>`).join('')
-        : '<tr><td colspan="2" style="color:var(--text-dim);">No column mappings recorded</td></tr>';
-
-      const toolHtml = toolCalls.length
-        ? toolCalls.map((tc, idx) => `
-            <div class="tool-card">
-              <div class="trace-head">
-                <div class="trace-left">
-                  <span class="pill pill-info">Turn ${escapeHtml(tc.turn ?? idx + 1)}</span>
-                  <strong class="mono">${escapeHtml(tc.tool)}</strong>
-                  <span class="mono" style="color:var(--text-muted);">${escapeHtml(JSON.stringify(tc.arguments || {}))}</span>
-                </div>
-              </div>
-              <details class="trace-details">
-                <summary>Inspect tool result</summary>
-                <pre class="code-block" style="margin-top:8px;">${escapeHtml(JSON.stringify(tc.result || {}, null, 2))}</pre>
-              </details>
-            </div>
-          `).join('')
-        : '<div style="color:var(--text-dim);font-size:12.5px;">No DriftAgent tool calls (deterministic fast-path or pending).</div>';
-
-      const profileCols = profile && Array.isArray(profile.columns) ? profile.columns : [];
-      const profileRows = profileCols.map(c => `
-        <tr>
-          <td class="mono">${escapeHtml(c.name)}</td>
-          <td class="mono">${escapeHtml(c.logical_type)}</td>
-          <td class="num">${intFmt.format(c.null_count || 0)} (${Number(c.null_pct || 0).toFixed(2)}%)</td>
-          <td class="num">${c.distinct_count !== null && c.distinct_count !== undefined ? intFmt.format(c.distinct_count) : '—'}</td>
-          <td class="mono">${escapeHtml(c.min_value ?? '—')} .. ${escapeHtml(c.max_value ?? '—')}</td>
-        </tr>
-      `).join('');
-
-      return `
-        <div class="grid-2">
-          <div class="section-card">
-            <div class="section-title">
-              <span>Drift Decision</span>
-              ${drift ? `<span class="pill ${pillClass(drift.status)}">${escapeHtml(drift.status)}</span>` : ''}
-            </div>
-            ${drift ? `
-              <div style="margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <span class="pill pill-neutral">${drift.llm_used ? 'LLM Assisted' : 'Deterministic Match'}</span>
-                <span class="mono" style="color:var(--text-dim);font-size:11.5px;">fp: ${escapeHtml((drift.schema_fingerprint || '').slice(0, 16))}…</span>
-              </div>
-              ${reasons.length ? `<ul style="margin:0 0 14px 18px;padding:0;color:var(--text-muted);">${reasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>` : '<p style="color:var(--text-muted);margin:0 0 12px;">All required contract fields matched cleanly.</p>'}
-              <table>
-                <thead><tr><th>Logical Field</th><th>Mapped Source Column</th></tr></thead>
-                <tbody>${mappingRows}</tbody>
-              </table>
-            ` : '<div style="color:var(--text-dim);">Awaiting DriftAnalystAgent...</div>'}
-          </div>
-
-          <div class="section-card">
-            <div class="section-title"><span>DriftAgent Tool Calls (${toolCalls.length})</span></div>
-            ${toolHtml}
-          </div>
-        </div>
-
-        ${profile ? `
-          <div class="section-card">
-            <div class="section-title">
-              <span>Source Dataset Profile</span>
-              <span class="mono" style="font-size:11.5px;text-transform:none;">${escapeHtml(profile.source_path || '')}</span>
-            </div>
-            <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:12px;font-size:12.5px;color:var(--text-muted);">
-              <span>Rows: <strong style="color:var(--text);">${intFmt.format(profile.row_count || 0)}</strong></span>
-              <span>Pickup window: <strong class="mono" style="color:var(--text);">${escapeHtml(profile.min_pickup_datetime || '—')}</strong> → <strong class="mono" style="color:var(--text);">${escapeHtml(profile.max_pickup_datetime || '—')}</strong></span>
-              <span>Out-of-month rows: <strong style="color:var(--text);">${intFmt.format(profile.out_of_month_rows || 0)}</strong></span>
-            </div>
-            <div style="overflow-x:auto;">
-              <table>
-                <thead><tr><th>Column</th><th>Type</th><th class="num">Nulls</th><th class="num">Distinct (Approx)</th><th>Min .. Max</th></tr></thead>
-                <tbody>${profileRows}</tbody>
-              </table>
-            </div>
-          </div>
-        ` : ''}
-      `;
-    }
-
-    function renderVerifierTab(verification, generatedSql) {
-      if (!verification && !generatedSql) {
-        return '<div class="empty-state">Verification checks and generated SQL are not available yet.</div>';
-      }
-
-      const checks = verification && Array.isArray(verification.checks) ? verification.checks : [];
-      const metrics = verification && verification.metrics ? verification.metrics : {};
-      const errors = verification && Array.isArray(verification.errors) ? verification.errors : [];
-      const vStatus = verification ? verification.status : 'PENDING';
-      const rejected = String(vStatus).toUpperCase() === 'REJECTED';
-
-      const checkRows = checks.map(c => `
-        <tr>
-          <td><span class="pill ${c.passed ? 'pill-passed' : 'pill-failed'}">${c.passed ? 'PASSED' : 'FAILED'}</span></td>
-          <td class="mono">${escapeHtml(c.name)}</td>
-          <td>${escapeHtml(c.detail)}</td>
-          <td class="mono" style="max-width:340px;word-break:break-word;">${c.actual !== null && c.actual !== undefined ? escapeHtml(typeof c.actual === 'object' ? JSON.stringify(c.actual) : String(c.actual)) : '—'}</td>
-        </tr>
-      `).join('');
-
-      return `
-        ${verification ? `
-          <div class="audit-box ${rejected ? 'rejected' : ''}">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;flex-wrap:wrap;">
-              <strong>Finance Audit Sign-Off</strong>
-              <span class="pill ${pillClass(vStatus)}">${escapeHtml(vStatus)}</span>
-            </div>
-            <div style="font-size:13px;color:var(--text);">${escapeHtml(verification.audit_summary || 'Deterministic hard checks completed; no narrative audit summary recorded.')}</div>
-            ${errors.length ? `<ul style="margin:8px 0 0 18px;color:#fecaca;">${errors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` : ''}
-          </div>
-
-          <div class="kpi-grid" style="margin-bottom:16px;">
-            <div class="kpi-card"><div class="kpi-label">Output Groups</div><div class="kpi-val">${intFmt.format(metrics.output_groups || 0)}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Negative Rows</div><div class="kpi-val">${intFmt.format(metrics.negative_rows || 0)}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Zero Rows</div><div class="kpi-val">${intFmt.format(metrics.zero_rows || 0)}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Null / Non-Finite</div><div class="kpi-val">${intFmt.format((metrics.null_revenue_rows || 0) + (metrics.nonfinite_revenue_rows || 0))}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Out-of-Month</div><div class="kpi-val">${intFmt.format(metrics.out_of_month_rows || 0)}</div></div>
-          </div>
-
-          <div class="section-card">
-            <div class="section-title"><span>Independent Verifier Checks (${checks.length})</span></div>
-            <div style="overflow-x:auto;">
-              <table>
-                <thead><tr><th>Result</th><th>Check</th><th>Detail</th><th>Actual Metric</th></tr></thead>
-                <tbody>${checkRows || '<tr><td colspan="4">No checks recorded</td></tr>'}</tbody>
-              </table>
-            </div>
-          </div>
-        ` : ''}
-
-        <div class="section-card">
-          <div class="section-title">
-            <span>Generated DuckDB SQL</span>
-            ${generatedSql ? '<button id="copySqlBtn" class="btn" type="button">Copy SQL</button>' : ''}
-          </div>
-          ${generatedSql ? `<pre class="code-block">${escapeHtml(generatedSql)}</pre>` : '<div style="color:var(--text-dim);">No SQL generated for this run.</div>'}
-        </div>
-      `;
-    }
-
-    function renderTraceTab(trace) {
-      if (!trace || !trace.length) {
-        return '<div class="empty-state">No trace events recorded yet.</div>';
-      }
-      const baseTs = Number(trace[0].timestamp || 0);
-      const items = trace.map((ev, i) => {
-        const ts = Number(ev.timestamp || 0);
-        const delta = baseTs && ts ? `+${(ts - baseTs).toFixed(2)}s` : '';
+      listEl.innerHTML = filtered.map(r => {
+        const isSel = state.selected && state.selected.id === r.id && state.selected.source === r.source;
+        const isRunning = r.status === 'RUNNING';
+        const revText = r.revenue_usd !== null && r.revenue_usd !== undefined
+          ? usdFmt.format(Number(r.revenue_usd))
+          : (r.status === 'REFUSED' ? 'Refused' : r.current_stage);
         return `
-          <div class="trace-item">
-            <div class="trace-head">
-              <div class="trace-left">
-                <span class="mono" style="color:var(--text-dim);">#${i + 1}</span>
-                <span class="pill pill-info">${escapeHtml(ev.stage)}</span>
-                <strong>${escapeHtml(ev.event)}</strong>
-              </div>
-              <span class="trace-time">${escapeHtml(fmtTime(ev.timestamp))} ${delta ? `(${delta})` : ''}</span>
+          <div class="run-card ${isSel ? 'selected' : ''}" data-run-id="${esc(r.id)}" data-run-source="${esc(r.source)}">
+            <div class="run-card-row">
+              <span class="run-card-id" title="${esc(r.id)}">${esc(r.id)}</span>
+              <span class="pill ${statusTone(r.status)} ${isRunning ? 'pill-running' : ''}">${esc(r.status)}</span>
             </div>
-            <details class="trace-details">
-              <summary>Payload JSON</summary>
-              <pre class="code-block" style="margin-top:8px;">${escapeHtml(JSON.stringify(ev.payload || {}, null, 2))}</pre>
-            </details>
+            <div class="run-card-sub">
+              <span>${esc(r.month || '—')} · ${esc(sourceLabel(r.source))}</span>
+              <span>${esc(fmtShortTime(r.updated_at))}</span>
+            </div>
+            <div class="run-card-sub">
+              <strong style="color:var(--text-secondary);font-variant-numeric:tabular-nums;">${esc(revText)}</strong>
+              <span class="mono">${esc(costFmt.format(Number(r.total_cost_usd || 0)))}</span>
+            </div>
           </div>
         `;
       }).join('');
-      return `<div class="section-card"><div class="section-title"><span>Chronological Execution Trace</span></div><div class="timeline">${items}</div></div>`;
+
+      listEl.querySelectorAll('.run-card').forEach(card => {
+        card.addEventListener('click', () => {
+          state.selected = { id: card.getAttribute('data-run-id'), source: card.getAttribute('data-run-source') };
+          state.rowsPage = 1;
+          state.lastDetailSig = '';
+          renderSidebar(true);
+          refreshAll();
+        });
+      });
     }
 
-    function getFilteredSortedRows(rows) {
+    function buildVerdict(run, report) {
+      const status = String(run.status || '').toUpperCase();
+      const drift = report.drift_decision || report.drift;
+      const ver = report.verification;
+      const rowsCount = (report.rows || []).length;
+      const srcRows = run.source_rows !== null && run.source_rows !== undefined ? intFmt.format(run.source_rows) : 'unknown';
+      const rev = run.revenue_usd !== null && run.revenue_usd !== undefined ? usdFmt.format(run.revenue_usd) : '—';
+
+      if (status === 'RUNNING') {
+        return {
+          tone: 'running',
+          text: `Executing pipeline stage ${run.current_stage || 'STARTED'} for ${run.month || 'target month'}. Telemetry updates automatically every 500ms as each agent checkpoints artifacts to SQLite.`,
+        };
+      }
+      if (status === 'REFUSED') {
+        const reason = run.refusal_reason || report.refusal_reason || 'Safety or contract gate refused output.';
+        return {
+          tone: 'refused',
+          text: `Safely refused output before publishing: ${reason} Zero unverified financial numbers were emitted.`,
+        };
+      }
+
+      const checks = ver && Array.isArray(ver.checks) ? ver.checks : [];
+      const passedCount = checks.filter(c => c.passed).length;
+      const repairs = Number(run.repair_attempts || 0);
+      const driftStatus = drift ? String(drift.status || 'COMPATIBLE') : 'COMPATIBLE';
+      let driftPhrase = 'Schema matched the revenue contract directly';
+      if (driftStatus === 'ADAPTED' && drift && drift.mapping) {
+        const pairs = Object.entries(drift.mapping).map(([k, v]) => `${v} → ${k}`).join(', ');
+        driftPhrase = `Adapted unseen schema drift (${pairs})`;
+      }
+      const repairPhrase = repairs > 0 ? `after ${repairs} bounded repair attempt(s)` : 'on the first pass with zero repairs';
+      return {
+        tone: 'accepted',
+        text: `${driftPhrase}. Reconciled ${rev} across ${srcRows} source trips into ${intFmt.format(rowsCount)} borough/zone/payment groups — ${passedCount}/${checks.length || 12} independent DuckDB checks passed ${repairPhrase}.`,
+      };
+    }
+
+    function translateEvent(ev) {
+      const stage = String(ev.stage || '').toUpperCase();
+      const name = String(ev.event || '').toUpperCase();
+      const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
+
+      if (name === 'RUN_STARTED') {
+        return {
+          title: `Pipeline started for ${p.month || 'target month'}`,
+          desc: p.source ? `Loaded source file ${p.source} into DuckDB read-only view.` : 'Initialized run state and fingerprints.',
+        };
+      }
+      if (name === 'PROFILE_COMPLETED') {
+        return {
+          title: `Profiler scanned ${intFmt.format(p.rows || 0)} rows across ${p.columns || 0} columns`,
+          desc: 'Computed null counts, non-finite checks, distinct estimates, and pickup date bounds.',
+        };
+      }
+      if (name === 'RESUMED_ARTIFACT' || name === 'RESUMED_DRIFT_ARTIFACT' || name === 'RESUMED_COMPLETED_RUN') {
+        return {
+          title: `Reused checkpointed ${stage.toLowerCase()} artifact`,
+          desc: 'Source, month, and contract fingerprints matched — skipped redundant computation.',
+        };
+      }
+      if (stage === 'DRIFT' && ['COMPATIBLE', 'ADAPTED', 'AMBIGUOUS', 'BREAKING'].includes(name)) {
+        const reasons = Array.isArray(p.reasons) && p.reasons.length ? p.reasons.join(' ') : 'All contract columns matched.';
+        const toolCount = Array.isArray(p.tool_calls) ? p.tool_calls.length : 0;
+        return {
+          title: `Drift Analyst classified schema as ${name}${toolCount ? ` (${toolCount} tool calls)` : ''}`,
+          desc: reasons,
+        };
+      }
+      if (name === 'BUILDER_TOOLS') {
+        const n = Array.isArray(p.tool_calls) ? p.tool_calls.length : 0;
+        return {
+          title: `Query Builder inspected canonical view (${n} tool call${n === 1 ? '' : 's'})`,
+          desc: 'Verified groupable dimensions and column availability before issuing SQL.',
+        };
+      }
+      if (name === 'QUERY_ATTEMPT') {
+        return {
+          title: `Query Builder executed DuckDB aggregation (attempt #${(p.attempt ?? 0) + 1})`,
+          desc: p.cached ? 'Loaded cached query result matching pipeline fingerprint.' : 'Aggregated reportable_trips by pickup_borough, pickup_zone, and payment_type.',
+        };
+      }
+      if (name === 'QUERY_OUTPUT_CHECKPOINTED') {
+        return {
+          title: `Checkpointed ${intFmt.format(p.groups || 0)} grouped output rows`,
+          desc: 'Saved intermediate query results to durable SQLite state.',
+        };
+      }
+      if (stage === 'VERIFY' && (name === 'ACCEPTED' || name === 'REJECTED')) {
+        const m = p.metrics || {};
+        return {
+          title: `Independent Verifier ${name} output`,
+          desc: p.audit_summary || (m.revenue_usd !== undefined ? `Reconciled ${usdFmt.format(m.revenue_usd)} across ${intFmt.format(m.source_rows || 0)} rows.` : 'Completed independent DuckDB audit.'),
+        };
+      }
+      if (name === 'REPAIR_REQUESTED' || name === 'BUILDER_REBUILT_CANONICAL_PLAN') {
+        return {
+          title: `Repair loop step #${p.attempt || 1} (${name.toLowerCase().replace(/_/g, ' ')})`,
+          desc: Array.isArray(p.feedback) ? p.feedback.join('; ') : 'Rebuilt canonical projection and re-submitted for verification.',
+        };
+      }
+      if (name === 'REPORT_ACCEPTED') {
+        return {
+          title: `Published verified report (${usdFmt.format(p.revenue_usd || 0)})`,
+          desc: `Wrote ${intFmt.format(p.groups || 0)} revenue groups to report.json, CSV, and trace.json.`,
+        };
+      }
+      if (name === 'REPORT_REFUSED') {
+        return {
+          title: 'Pipeline refused to publish unverified report',
+          desc: p.reason || 'Contract or verification gate rejected the output.',
+        };
+      }
+      return {
+        title: `${stage}: ${name}`,
+        desc: Object.keys(p).length ? JSON.stringify(p).slice(0, 140) : 'Stage checkpoint recorded.',
+      };
+    }
+
+    function renderPipelineStrip(run, report, trace) {
+      const stage = String(run.current_stage || '').toUpperCase();
+      const status = String(run.status || '').toUpperCase();
+      const isRunning = status === 'RUNNING';
+      const profile = report.profile || null;
+      const drift = report.drift_decision || report.drift || null;
+      const ver = report.verification || null;
+      const repairs = Number(run.repair_attempts || 0);
+      const events = Array.isArray(trace) ? trace : [];
+      const hasQueryEv = events.some(e => e.stage === 'QUERY');
+
+      const profDone = Boolean(profile) || ['PROFILED', 'DRIFT_CHECKED', 'CANONICALIZED', 'REPAIRING', 'COMPLETED', 'REFUSED'].includes(stage);
+      const driftDone = Boolean(drift) || ['DRIFT_CHECKED', 'CANONICALIZED', 'REPAIRING', 'COMPLETED', 'REFUSED'].includes(stage);
+      const driftBad = drift && !['COMPATIBLE', 'ADAPTED'].includes(String(drift.status || '').toUpperCase());
+      const queryDone = Boolean(report.generated_sql) || hasQueryEv || ['COMPLETED'].includes(stage);
+      const verDone = Boolean(ver) || status === 'ACCEPTED';
+      const verBad = ver && String(ver.status || '').toUpperCase() === 'REJECTED';
+
+      const mappingChips = drift && drift.mapping
+        ? Object.entries(drift.mapping).map(([k, v]) => `<span class="chip">${esc(v)} → ${esc(k)}</span>`).join('')
+        : '';
+
+      const checks = ver && Array.isArray(ver.checks) ? ver.checks : [];
+      const passedChecks = checks.filter(c => c.passed).length;
+
+      const s1Class = profDone ? 'done' : (isRunning ? 'active' : '');
+      const s2Class = driftBad ? 'refused' : (driftDone ? 'done' : (isRunning && profDone ? 'active' : ''));
+      const s3Class = (isRunning && (stage === 'REPAIRING' || (driftDone && !driftBad && !queryDone)))
+        ? 'active'
+        : (repairs > 0 ? 'repaired' : (queryDone ? 'done' : ''));
+      const s4Class = verBad ? 'refused' : (verDone ? 'done' : (isRunning && queryDone ? 'active' : ''));
+
+      const profileText = profile
+        ? `DuckDB scan: ${intFmt.format(profile.row_count || 0)} rows, ${(profile.columns || []).length} cols, ${intFmt.format(profile.out_of_month_rows || 0)} out-of-month.`
+        : 'Scanning Parquet metadata, nulls, NaN/Inf, and pickup window.';
+
+      const driftText = drift
+        ? `${drift.llm_used ? `OpenAI tool loop (${(drift.tool_calls || []).length} calls)` : 'Deterministic rules'} → ${(drift.reasons && drift.reasons[0]) || 'All required contract columns verified.'}`
+        : (status === 'REFUSED' ? 'Halted prior to drift check.' : 'Validating schema against contract.');
+
+      const queryText = report.generated_sql
+        ? `Generated DuckDB aggregation (${repairs}/2 repairs used).`
+        : (driftBad ? 'Skipped because schema drift was breaking.' : 'Building canonical_trips view and revenue SQL.');
+
+      const verText = ver
+        ? `Isolated DuckDB checks: ${passedChecks}/${checks.length} passed, raw COUNT/SUM reconciled.`
+        : (driftBad || status === 'REFUSED' ? 'Not run due to earlier refusal.' : 'Recomputing independent totals for sign-off.');
+
+      return `
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">4-Stage Agent Pipeline</h2>
+            <span class="card-subtitle">Input → Action → Result across isolated agents</span>
+          </div>
+          <div class="pipeline-strip">
+            <div class="stage-box ${s1Class}">
+              <div class="stage-head">
+                <span class="stage-name">1. Profiler</span>
+                <span class="pill ${profDone ? 'pill-emerald' : (isRunning ? 'pill-amber pill-running' : 'pill-neutral')}">${profDone ? 'Done' : (isRunning ? 'Running' : 'Pending')}</span>
+              </div>
+              <div class="stage-text">${esc(profileText)}</div>
+            </div>
+
+            <div class="pipe-arrow" aria-hidden="true">→</div>
+
+            <div class="stage-box ${s2Class}">
+              <div class="stage-head">
+                <span class="stage-name">2. Drift Analyst</span>
+                <span class="pill ${drift ? statusTone(drift.status) : (isRunning && profDone ? 'pill-amber pill-running' : 'pill-neutral')}">${esc(drift ? drift.status : (isRunning && profDone ? 'Running' : 'Pending'))}</span>
+              </div>
+              <div class="stage-text">${esc(driftText)}</div>
+              ${mappingChips ? `<div class="chip-row">${mappingChips}</div>` : ''}
+            </div>
+
+            <div class="pipe-arrow" aria-hidden="true">→</div>
+
+            <div class="stage-box ${s3Class}">
+              <div class="stage-head">
+                <span class="stage-name">3. Query Builder</span>
+                <span class="pill ${repairs > 0 ? 'pill-amber' : (queryDone ? 'pill-emerald' : (s3Class === 'active' ? 'pill-amber pill-running' : 'pill-neutral'))}">${repairs > 0 ? `Repaired ${repairs}x` : (queryDone ? 'SQL Ready' : (driftBad ? 'Skipped' : 'Pending'))}</span>
+              </div>
+              <div class="stage-text">${esc(queryText)}</div>
+              ${report.generated_sql ? `
+                <details class="raw-toggle">
+                  <summary>View SQL</summary>
+                  <pre class="code">${esc(report.generated_sql)}</pre>
+                </details>
+              ` : ''}
+            </div>
+
+            <div class="pipe-arrow" aria-hidden="true">→</div>
+
+            <div class="stage-box ${s4Class}">
+              <div class="stage-head">
+                <span class="stage-name">4. Independent Verifier</span>
+                <span class="pill ${ver ? statusTone(ver.status) : (s4Class === 'active' ? 'pill-amber pill-running' : 'pill-neutral')}">${esc(ver ? ver.status : (driftBad || status === 'REFUSED' ? 'Blocked' : 'Pending'))}</span>
+              </div>
+              <div class="stage-text">${esc(verText)}</div>
+              ${ver && ver.audit_summary ? `<div class="signoff-quote ${verBad ? 'rejected' : ''}">“${esc(ver.audit_summary)}”</div>` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderPaymentChart(rows) {
+      if (!rows || !rows.length) {
+        return '<div class="empty-box">No grouped payment rows emitted for this run.</div>';
+      }
+      const byPay = new Map();
+      for (const r of rows) {
+        const key = String(r.payment_type || 'Unknown');
+        const cur = byPay.get(key) || { payment: key, revenue: 0, trips: 0 };
+        cur.revenue += Number(r.revenue_usd || 0);
+        cur.trips += Number(r.trip_count || 0);
+        byPay.set(key, cur);
+      }
+      const items = Array.from(byPay.values()).sort((a, b) => b.revenue - a.revenue);
+      const totalPos = items.reduce((s, x) => s + Math.max(0, x.revenue), 0) || 1;
+      const maxAbs = Math.max(...items.map(x => Math.abs(x.revenue)), 1);
+
+      return `
+        <div class="bar-list">
+          ${items.map(item => {
+            const pct = (Math.max(0, item.revenue) / totalPos) * 100;
+            const widthPct = Math.max(2, (Math.abs(item.revenue) / maxAbs) * 100);
+            const barColor = item.revenue < 0 ? 'var(--rose)' : 'var(--cobalt)';
+            return `
+              <div class="bar-row">
+                <div class="bar-meta">
+                  <strong>${esc(item.payment)}</strong>
+                  <span class="mono">${esc(usdFmt.format(item.revenue))} · ${pct.toFixed(1)}% · ${intFmt.format(item.trips)} trips</span>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-fill" style="width:${widthPct.toFixed(1)}%;background:${barColor};"></div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderActivityFeed(trace) {
+      if (!trace || !trace.length) {
+        return '<div class="empty-box">Waiting for first agent event…</div>';
+      }
+      const baseTs = Number(trace[0].timestamp || 0);
+      return `
+        <div class="feed">
+          ${trace.map((ev, idx) => {
+            const info = translateEvent(ev);
+            const ts = Number(ev.timestamp || 0);
+            const delta = baseTs && ts ? ` (+${(ts - baseTs).toFixed(2)}s)` : '';
+            return `
+              <div class="feed-item">
+                <div class="feed-top">
+                  <span class="feed-title">${idx + 1}. ${esc(info.title)}</span>
+                  <span class="feed-time">${esc(fmtShortTime(ev.timestamp))}${esc(delta)}</span>
+                </div>
+                <div class="feed-desc">${esc(info.desc)}</div>
+                <details class="raw-toggle">
+                  <summary>Raw JSON</summary>
+                  <pre class="code">${esc(JSON.stringify(ev, null, 2))}</pre>
+                </details>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderVerifierChecklist(verification) {
+      if (!verification) {
+        return '<div class="empty-box">Independent Verifier checks have not run yet (or run was refused at Drift stage).</div>';
+      }
+      const checks = Array.isArray(verification.checks) ? verification.checks : [];
+      if (!checks.length) {
+        return '<div class="empty-box">No verification checks recorded.</div>';
+      }
+      return `
+        <div class="checklist">
+          ${checks.map(c => {
+            const actualStr = c.actual !== null && c.actual !== undefined
+              ? (typeof c.actual === 'object' ? JSON.stringify(c.actual) : String(c.actual))
+              : '';
+            return `
+              <div class="check-row">
+                <div class="check-icon ${c.passed ? 'pass' : 'fail'}">${c.passed ? '✓' : '✕'}</div>
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <strong class="mono">${esc(c.name)}</strong>
+                    <span class="pill ${c.passed ? 'pill-emerald' : 'pill-rose'}">${c.passed ? 'PASS' : 'FAIL'}</span>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${esc(c.detail)}</div>
+                  ${actualStr ? `<div class="mono" style="font-size:11px;color:var(--text-dim);margin-top:3px;overflow-wrap:anywhere;">observed: ${esc(actualStr)}</div>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderMappingAndSchema(drift, profile) {
+      if (!drift && !profile) {
+        return '<div class="empty-box">Schema profile and column mapping will appear here once Profiler completes.</div>';
+      }
+      const mapping = drift && drift.mapping ? Object.entries(drift.mapping) : [];
+      const toolCalls = drift && Array.isArray(drift.tool_calls) ? drift.tool_calls : [];
+      const cols = profile && Array.isArray(profile.columns) ? profile.columns : [];
+
+      return `
+        ${drift ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+            <span class="pill ${statusTone(drift.status)}">${esc(drift.status)}</span>
+            <span class="pill pill-neutral">${drift.llm_used ? 'OpenAI Tool Loop' : 'Deterministic Alias Match'}</span>
+          </div>
+          ${Array.isArray(drift.reasons) && drift.reasons.length ? `<ul style="margin:0 0 10px 18px;padding:0;font-size:12px;color:var(--text-muted);">${drift.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+          <table style="margin-bottom:12px;">
+            <thead><tr><th>Contract Field</th><th>Source Column</th></tr></thead>
+            <tbody>
+              ${mapping.length ? mapping.map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`).join('') : '<tr><td colspan="2" style="color:var(--text-dim);">No mapping recorded</td></tr>'}
+            </tbody>
+          </table>
+        ` : ''}
+
+        ${toolCalls.length ? `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:11.5px;font-weight:700;color:var(--text-dim);text-transform:uppercase;margin-bottom:6px;">DriftAgent Tool Calls (${toolCalls.length})</div>
+            <div class="chip-row">
+              ${toolCalls.map((tc, i) => `
+                <details class="raw-toggle" style="margin:0;">
+                  <summary class="chip" style="list-style:none;cursor:pointer;">#${i + 1} ${esc(tc.tool)}${tc.arguments && tc.arguments.column_name ? `(${esc(tc.arguments.column_name)})` : ''}</summary>
+                  <pre class="code">${esc(JSON.stringify(tc, null, 2))}</pre>
+                </details>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${cols.length ? `
+          <details class="raw-toggle">
+            <summary>Inspect Profiled Parquet Columns (${cols.length} columns · ${intFmt.format(profile.row_count || 0)} rows)</summary>
+            <div style="overflow-x:auto;margin-top:8px;">
+              <table>
+                <thead><tr><th>Column</th><th>Type</th><th class="num">Null %</th><th>Min .. Max</th></tr></thead>
+                <tbody>
+                  ${cols.map(c => `
+                    <tr>
+                      <td class="mono">${esc(c.name)}</td>
+                      <td class="mono">${esc(c.logical_type)}</td>
+                      <td class="num">${Number(c.null_pct || 0).toFixed(2)}%</td>
+                      <td class="mono">${esc(c.min_value ?? '—')} .. ${esc(c.max_value ?? '—')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        ` : ''}
+      `;
+    }
+
+    function getFilteredRows(rows) {
       const q = state.rowsQuery.trim().toLowerCase();
       const filtered = rows.filter(r => {
         if (state.rowsBorough !== 'ALL' && String(r.pickup_borough || '') !== state.rowsBorough) return false;
         if (!q) return true;
-        return [r.pickup_borough, r.pickup_zone, r.payment_type]
-          .some(v => String(v || '').toLowerCase().includes(q));
+        return [r.pickup_borough, r.pickup_zone, r.payment_type].some(v => String(v || '').toLowerCase().includes(q));
       });
-
       const key = state.rowsSortKey;
       const dir = state.rowsSortDir === 'asc' ? 1 : -1;
       filtered.sort((a, b) => {
-        const va = a[key];
-        const vb = b[key];
         if (key === 'revenue_usd' || key === 'trip_count') {
-          return (Number(va || 0) - Number(vb || 0)) * dir;
+          return (Number(a[key] || 0) - Number(b[key] || 0)) * dir;
         }
-        return String(va || '').localeCompare(String(vb || '')) * dir;
+        return String(a[key] || '').localeCompare(String(b[key] || '')) * dir;
       });
       return filtered;
     }
 
-    function renderRevenueTab(rows) {
+    function renderBreakdownSection(run, rows) {
+      const dlBase = `/api/download?id=${encodeURIComponent(run.id)}&source=${encodeURIComponent(run.source)}`;
+      const downloads = `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${rows.length ? `<a class="btn" href="${dlBase}&type=csv">Download CSV</a>` : ''}
+          <a class="btn" href="${dlBase}&type=report">Report JSON</a>
+          <a class="btn" href="${dlBase}&type=trace">Trace JSON</a>
+        </div>
+      `;
+
       if (!rows || !rows.length) {
-        return '<div class="empty-state">No grouped revenue rows available for this run.</div>';
+        return `
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Pickup Zone &amp; Payment Breakdown</h2>
+              ${downloads}
+            </div>
+            <div class="empty-box">No grouped zone/payment rows emitted for this run.</div>
+          </div>
+        `;
       }
+
       const boroughs = Array.from(new Set(rows.map(r => r.pickup_borough).filter(Boolean))).sort();
-      const filtered = getFilteredSortedRows(rows);
+      const filtered = getFilteredRows(rows);
       const totalPages = Math.max(1, Math.ceil(filtered.length / state.rowsPageSize));
       if (state.rowsPage > totalPages) state.rowsPage = totalPages;
-
       const start = (state.rowsPage - 1) * state.rowsPageSize;
       const pageRows = filtered.slice(start, start + state.rowsPageSize);
-      const filteredRev = filtered.reduce((acc, r) => acc + Number(r.revenue_usd || 0), 0);
-      const filteredTrips = filtered.reduce((acc, r) => acc + Number(r.trip_count || 0), 0);
-
+      const revSum = filtered.reduce((s, r) => s + Number(r.revenue_usd || 0), 0);
+      const tripSum = filtered.reduce((s, r) => s + Number(r.trip_count || 0), 0);
       const arrow = (col) => state.rowsSortKey === col ? (state.rowsSortDir === 'asc' ? ' ▲' : ' ▼') : '';
 
       return `
-        <div class="section-card">
-          <div class="table-toolbar">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <input id="revSearchInput" class="input-ctrl" type="search" value="${escapeHtml(state.rowsQuery)}" placeholder="Search borough, zone, payment..." />
-              <select id="revBoroughSelect" class="select-ctrl">
-                <option value="ALL">All Boroughs (${boroughs.length})</option>
-                ${boroughs.map(b => `<option value="${escapeHtml(b)}" ${state.rowsBorough === b ? 'selected' : ''}>${escapeHtml(b)}</option>`).join('')}
-              </select>
+        <div class="card" id="breakdownCard">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Pickup Zone &amp; Payment Breakdown (${intFmt.format(rows.length)} groups)</h2>
+              <div class="card-subtitle">Matching: ${intFmt.format(filtered.length)} groups · ${usdFmt.format(revSum)} · ${intFmt.format(tripSum)} trips</div>
             </div>
-            <div style="font-size:12.5px;color:var(--text-muted);">
-              Matching: <strong style="color:var(--text);">${intFmt.format(filtered.length)}</strong> groups ·
-              Revenue: <strong style="color:var(--green);">${usdFmt.format(filteredRev)}</strong> ·
-              Trips: <strong style="color:var(--text);">${intFmt.format(filteredTrips)}</strong>
+            ${downloads}
+          </div>
+
+          <div class="toolbar">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="revSearchInput" class="ctrl-input" type="search" value="${esc(state.rowsQuery)}" placeholder="Search borough, zone, payment…" />
+              <select id="revBoroughSelect" class="ctrl-select">
+                <option value="ALL">All Boroughs (${boroughs.length})</option>
+                ${boroughs.map(b => `<option value="${esc(b)}" ${state.rowsBorough === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+              </select>
             </div>
           </div>
 
@@ -1877,11 +2367,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <tbody>
                 ${pageRows.map(r => `
                   <tr>
-                    <td>${escapeHtml(r.pickup_borough)}</td>
-                    <td>${escapeHtml(r.pickup_zone)}</td>
-                    <td>${escapeHtml(r.payment_type)}</td>
-                    <td class="num mono">${usdFmt.format(Number(r.revenue_usd || 0))}</td>
-                    <td class="num mono">${intFmt.format(Number(r.trip_count || 0))}</td>
+                    <td>${esc(r.pickup_borough)}</td>
+                    <td>${esc(r.pickup_zone)}</td>
+                    <td>${esc(r.payment_type)}</td>
+                    <td class="num mono">${esc(usdFmt.format(Number(r.revenue_usd || 0)))}</td>
+                    <td class="num mono">${esc(intFmt.format(Number(r.trip_count || 0)))}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -1889,10 +2379,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
 
           <div class="pager">
-            <span>Showing ${filtered.length ? start + 1 : 0}–${Math.min(start + state.rowsPageSize, filtered.length)} of ${intFmt.format(filtered.length)} rows</span>
-            <div style="display:flex;gap:8px;">
+            <span>Showing ${filtered.length ? start + 1 : 0}–${Math.min(start + state.rowsPageSize, filtered.length)} of ${intFmt.format(filtered.length)}</span>
+            <div style="display:flex;gap:6px;align-items:center;">
               <button id="revPrevBtn" class="btn" type="button" ${state.rowsPage <= 1 ? 'disabled' : ''}>Prev</button>
-              <span style="padding:6px 4px;">Page ${state.rowsPage} / ${totalPages}</span>
+              <span>Page ${state.rowsPage} / ${totalPages}</span>
               <button id="revNextBtn" class="btn" type="button" ${state.rowsPage >= totalPages ? 'disabled' : ''}>Next</button>
             </div>
           </div>
@@ -1900,17 +2390,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       `;
     }
 
-    function bindRevenueHandlers(rows) {
+    function bindBreakdownHandlers(run, rows) {
       const searchEl = document.getElementById('revSearchInput');
       if (searchEl) {
         searchEl.addEventListener('input', (e) => {
           state.rowsQuery = e.target.value;
           state.rowsPage = 1;
-          renderMain();
-          const newInput = document.getElementById('revSearchInput');
-          if (newInput) {
-            newInput.focus();
-            newInput.setSelectionRange(newInput.value.length, newInput.value.length);
+          rerenderBreakdownOnly(run, rows);
+          const nextEl = document.getElementById('revSearchInput');
+          if (nextEl) {
+            nextEl.focus();
+            nextEl.setSelectionRange(nextEl.value.length, nextEl.value.length);
           }
         });
       }
@@ -1919,10 +2409,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         boroughEl.addEventListener('change', (e) => {
           state.rowsBorough = e.target.value;
           state.rowsPage = 1;
-          renderMain();
+          rerenderBreakdownOnly(run, rows);
         });
       }
-      document.querySelectorAll('th.sortable').forEach(th => {
+      document.querySelectorAll('#breakdownCard th.sortable').forEach(th => {
         th.addEventListener('click', () => {
           const key = th.getAttribute('data-sort');
           if (state.rowsSortKey === key) {
@@ -1932,60 +2422,191 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             state.rowsSortDir = (key === 'revenue_usd' || key === 'trip_count') ? 'desc' : 'asc';
           }
           state.rowsPage = 1;
-          renderMain();
+          rerenderBreakdownOnly(run, rows);
         });
       });
       const prevBtn = document.getElementById('revPrevBtn');
       const nextBtn = document.getElementById('revNextBtn');
-      if (prevBtn) prevBtn.addEventListener('click', () => { state.rowsPage = Math.max(1, state.rowsPage - 1); renderMain(); });
+      if (prevBtn) prevBtn.addEventListener('click', () => { state.rowsPage = Math.max(1, state.rowsPage - 1); rerenderBreakdownOnly(run, rows); });
       if (nextBtn) nextBtn.addEventListener('click', () => {
-        const total = Math.max(1, Math.ceil(getFilteredSortedRows(rows).length / state.rowsPageSize));
+        const total = Math.max(1, Math.ceil(getFilteredRows(rows).length / state.rowsPageSize));
         state.rowsPage = Math.min(total, state.rowsPage + 1);
-        renderMain();
+        rerenderBreakdownOnly(run, rows);
       });
     }
 
-    function bindCopySqlHandler(sql) {
-      const btn = document.getElementById('copySqlBtn');
-      if (btn && sql && navigator.clipboard) {
-        btn.addEventListener('click', async () => {
-          try {
-            await navigator.clipboard.writeText(sql);
-            btn.textContent = 'Copied!';
-            setTimeout(() => { btn.textContent = 'Copy SQL'; }, 1400);
-          } catch (_) {}
+    function rerenderBreakdownOnly(run, rows) {
+      const container = document.getElementById('breakdownHost');
+      if (!container) return;
+      container.innerHTML = renderBreakdownSection(run, rows);
+      bindBreakdownHandlers(run, rows);
+    }
+
+    function renderMain() {
+      const detail = state.detail;
+      if (!detail || !detail.run) return;
+      const run = detail.run;
+      const report = detail.report || {};
+      const trace = detail.trace || detail.events || [];
+      const rows = detail.rows || report.rows || [];
+      const usage = report.llm_usage || {};
+      const drift = report.drift_decision || report.drift || null;
+      const verification = report.verification || null;
+      const profile = report.profile || null;
+      const verdict = buildVerdict(run, report);
+
+      const llmCalls = Number(run.llm_calls || usage.llm_calls || 0);
+      const modelText = report.model || usage.model || (llmCalls > 0 ? `LLM · ${llmCalls} calls` : 'Deterministic (no LLM)');
+      const revDisplay = run.revenue_usd !== null && run.revenue_usd !== undefined ? usdFmt.format(Number(run.revenue_usd)) : '—';
+      const rowsDisplay = run.source_rows !== null && run.source_rows !== undefined ? intFmt.format(Number(run.source_rows)) : '—';
+      const checksCount = verification && Array.isArray(verification.checks) ? verification.checks.length : 0;
+      const passedCount = verification && Array.isArray(verification.checks) ? verification.checks.filter(c => c.passed).length : 0;
+
+      document.getElementById('mainContent').innerHTML = `
+        <section class="card">
+          <div class="hero-top">
+            <div>
+              <h1 class="hero-id">
+                <span>${esc(run.id)}</span>
+                <span class="pill ${statusTone(run.status)} ${run.status === 'RUNNING' ? 'pill-running' : ''}">${esc(run.status)}</span>
+                <span class="pill pill-neutral">${esc(run.month || 'No month')}</span>
+                <span class="pill pill-cobalt">${esc(modelText)}</span>
+              </h1>
+              <div class="card-subtitle" style="margin-top:4px;">
+                Source: <strong>${esc(sourceLabel(run.source))}</strong> · Stage: <span class="mono">${esc(run.current_stage)}</span> · Updated: ${esc(fmtFullTime(run.updated_at))}
+              </div>
+            </div>
+            <div class="mono" style="font-size:13px;font-weight:700;color:var(--text-secondary);">
+              Cost: ${esc(costFmt.format(Number(run.total_cost_usd || 0)))}
+            </div>
+          </div>
+
+          <div class="hero-verdict ${verdict.tone}">${esc(verdict.text)}</div>
+
+          <div class="metric-strip">
+            <div>
+              <div class="metric-item-label">Total Revenue</div>
+              <div class="metric-item-val">${esc(revDisplay)}</div>
+              <div class="metric-item-sub">${rows.length ? `${intFmt.format(rows.length)} output groups` : 'No output table'}</div>
+            </div>
+            <div>
+              <div class="metric-item-label">Trips / Rows</div>
+              <div class="metric-item-val">${esc(rowsDisplay)}</div>
+              <div class="metric-item-sub">${profile ? `${(profile.columns || []).length} source columns` : 'Awaiting profile'}</div>
+            </div>
+            <div>
+              <div class="metric-item-label">Repairs</div>
+              <div class="metric-item-val">${intFmt.format(run.repair_attempts || 0)} / 2</div>
+              <div class="metric-item-sub">${(run.repair_attempts || 0) > 0 ? 'Self-healing triggered' : 'Clean first pass'}</div>
+            </div>
+            <div>
+              <div class="metric-item-label">LLM Cost &amp; Steps</div>
+              <div class="metric-item-val">${esc(costFmt.format(Number(run.total_cost_usd || 0)))}</div>
+              <div class="metric-item-sub">${intFmt.format(run.step_count || 0)} steps · ${intFmt.format(run.total_tokens || 0)} tokens</div>
+            </div>
+          </div>
+        </section>
+
+        ${renderPipelineStrip(run, report, trace)}
+
+        <div class="workspace-grid">
+          <div class="col-stack">
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title">What Happened Step-by-Step</h2>
+                <span class="card-subtitle">${trace.length} live events</span>
+              </div>
+              ${renderActivityFeed(trace)}
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title">Revenue by Payment Type</h2>
+                <span class="card-subtitle">Share of total reported revenue</span>
+              </div>
+              ${renderPaymentChart(rows)}
+            </section>
+          </div>
+
+          <div class="col-stack">
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title">Independent Verifier Checks ${checksCount ? `(${passedCount}/${checksCount})` : ''}</h2>
+                <span class="card-subtitle">Isolated DuckDB reconciliation</span>
+              </div>
+              ${renderVerifierChecklist(verification)}
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <h2 class="card-title">Column Mapping &amp; Schema Profile</h2>
+                <span class="card-subtitle">Contract binding &amp; tool inspection</span>
+              </div>
+              ${renderMappingAndSchema(drift, profile)}
+            </section>
+          </div>
+        </div>
+
+        <div id="breakdownHost">
+          ${renderBreakdownSection(run, rows)}
+        </div>
+      `;
+
+      bindBreakdownHandlers(run, rows);
+    }
+
+    document.getElementById('runLiveBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('runLiveBtn');
+      const alertEl = document.getElementById('launcherAlert');
+      const scenario = document.getElementById('scenarioSelect').value;
+      const useLlm = document.getElementById('useLlmCheck').checked;
+      alertEl.style.display = 'none';
+      btn.disabled = true;
+      btn.textContent = 'Starting…';
+      try {
+        const res = await fetchJson('/api/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scenario, use_llm: useLlm }),
         });
+        state.selected = { id: res.run_id, source: res.source || 'live' };
+        state.sourceFilter = 'all';
+        document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-source-filter') === 'all'));
+        state.lastDetailSig = '';
+        await refreshAll();
+      } catch (err) {
+        alertEl.textContent = `Could not start run: ${err.message}`;
+        alertEl.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Run Live';
       }
-    }
+    });
 
-    function updatePolling() {
-      if (state.pollTimer) {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-      }
-      const btn = document.getElementById('autoRefreshBtn');
-      const label = document.getElementById('autoRefreshLabel');
-      if (state.autoRefresh) {
-        btn.classList.add('active');
-        label.textContent = 'Live 2s: ON';
-        state.pollTimer = setInterval(refreshAll, 2000);
-      } else {
-        btn.classList.remove('active');
-        label.textContent = 'Live 2s: OFF';
-      }
-    }
+    document.querySelectorAll('.seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.sourceFilter = btn.getAttribute('data-source-filter');
+        document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+        renderSidebar(true);
+      });
+    });
 
-    document.getElementById('autoRefreshBtn').addEventListener('click', () => {
+    document.getElementById('sidebarSearch').addEventListener('input', (e) => {
+      state.searchText = e.target.value;
+      renderSidebar(true);
+    });
+
+    document.getElementById('liveToggleBtn').addEventListener('click', () => {
       state.autoRefresh = !state.autoRefresh;
-      updatePolling();
-    });
-    document.getElementById('manualRefreshBtn').addEventListener('click', refreshAll);
-    document.getElementById('runFilter').addEventListener('input', (e) => {
-      state.filterText = e.target.value;
-      renderSidebar();
+      const btn = document.getElementById('liveToggleBtn');
+      const lbl = document.getElementById('liveToggleLabel');
+      btn.classList.toggle('btn-live-on', state.autoRefresh);
+      lbl.textContent = state.autoRefresh ? 'Auto-refresh' : 'Paused';
+      scheduleNextPoll();
     });
 
-    updatePolling();
+    document.getElementById('manualRefreshBtn').addEventListener('click', refreshAll);
+
     refreshAll();
   </script>
 </body>

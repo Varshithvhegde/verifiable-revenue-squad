@@ -4,6 +4,7 @@ import csv
 import json
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -1064,6 +1065,11 @@ def _seed_evidence_bundle(evidence_dir: Path, run_id: str) -> None:
     ]
     (bundle_dir / "report.json").write_text(json.dumps(report), encoding="utf-8")
     (bundle_dir / "trace.json").write_text(json.dumps(trace), encoding="utf-8")
+    (bundle_dir / "revenue_by_zone_payment.csv").write_text(
+        "pickup_borough,pickup_zone,payment_type,revenue_usd,trip_count\n"
+        "Manhattan,Zone A,Credit card,100.0,5\n",
+        encoding="utf-8",
+    )
 
 
 def test_dashboard_list_and_detail_for_running_completed_and_evidence(sample_files, tmp_path):
@@ -1206,6 +1212,96 @@ def test_dashboard_http_server_routes(sample_files, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_dashboard_trigger_and_download_endpoints(tmp_path):
+    db_path = tmp_path / "state.sqlite"
+    output_dir = tmp_path / "runs"
+    evidence_dir = tmp_path / "evidence"
+    _seed_evidence_bundle(evidence_dir, "ev-dl")
+
+    handler = make_handler(db_path=db_path, output_dir=output_dir, evidence_dir=evidence_dir)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    try:
+        bad_req = urllib.request.Request(
+            f"{base_url}/api/trigger",
+            data=json.dumps({"scenario": "../etc/passwd"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as bad_exc:
+            urllib.request.urlopen(bad_req, timeout=5)
+        assert bad_exc.value.code == 400
+        assert "Unsupported scenario" in json.loads(bad_exc.value.read().decode("utf-8"))["error"]
+
+        good_req = urllib.request.Request(
+            f"{base_url}/api/trigger",
+            data=json.dumps({"scenario": "demo-refusal", "use_llm": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(good_req, timeout=5) as resp:
+            assert resp.status == 202
+            triggered = json.loads(resp.read().decode("utf-8"))
+            run_id = triggered["run_id"]
+            assert triggered["source"] == "live"
+
+        detail = None
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            detail = get_run_detail(
+                run_id,
+                source="live",
+                db_path=db_path,
+                output_dir=output_dir,
+                evidence_dir=evidence_dir,
+            )
+            if detail and detail["run"]["status"] != "RUNNING":
+                break
+            time.sleep(0.05)
+
+        assert detail is not None
+        assert detail["run"]["status"] == "REFUSED"
+
+        with urllib.request.urlopen(
+            f"{base_url}/api/download?id=ev-dl&source=evidence&type=csv", timeout=5
+        ) as resp:
+            assert resp.status == 200
+            assert 'filename="ev-dl_revenue_by_zone_payment.csv"' in resp.headers.get(
+                "Content-Disposition", ""
+            )
+            csv_text = resp.read().decode("utf-8")
+            assert "pickup_borough,pickup_zone,payment_type,revenue_usd,trip_count" in csv_text
+
+        with urllib.request.urlopen(
+            f"{base_url}/api/download?id=ev-dl&source=evidence&type=report", timeout=5
+        ) as resp:
+            assert resp.status == 200
+            assert 'filename="ev-dl_report.json"' in resp.headers.get("Content-Disposition", "")
+            assert json.loads(resp.read().decode("utf-8"))["status"] == "ACCEPTED"
+
+        with urllib.request.urlopen(
+            f"{base_url}/api/download?id=ev-dl&source=evidence&type=trace", timeout=5
+        ) as resp:
+            assert resp.status == 200
+            assert 'filename="ev-dl_trace.json"' in resp.headers.get("Content-Disposition", "")
+            trace_payload = json.loads(resp.read().decode("utf-8"))
+            assert trace_payload[0]["event"] == "REPORT_ACCEPTED"
+
+        with pytest.raises(urllib.error.HTTPError) as missing_exc:
+            urllib.request.urlopen(
+                f"{base_url}/api/download?id=unknown-id&source=evidence&type=report", timeout=5
+            )
+        assert missing_exc.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
 
 
 
