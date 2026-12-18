@@ -1,6 +1,12 @@
-from .profiler import ProfilerAgent
 from .drift import DriftAnalystAgent
-from .query_builder import QueryBuilderAgent
+from .profiler import ProfilerAgent
+from .query_builder import QueryBuilderAgent, validate_safe_select_sql
 from .verifier import IndependentVerifierAgent
 
-__all__ = ["ProfilerAgent", "DriftAnalystAgent", "QueryBuilderAgent", "IndependentVerifierAgent"]
+__all__ = [
+    "DriftAnalystAgent",
+    "IndependentVerifierAgent",
+    "ProfilerAgent",
+    "QueryBuilderAgent",
+    "validate_safe_select_sql",
+]
