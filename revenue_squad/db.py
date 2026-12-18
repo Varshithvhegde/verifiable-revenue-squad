@@ -9,7 +9,9 @@ def connect() -> duckdb.DuckDBPyConnection:
 
 def load_parquet(con: duckdb.DuckDBPyConnection, path: str | Path) -> None:
     p = str(Path(path).resolve())
-    con.execute("CREATE OR REPLACE TEMP TABLE raw_trips AS SELECT * FROM read_parquet(?)", [p])
+    # Stream directly from Parquet via a view instead of duplicating large files into RAM.
+    # DuckDB disallows prepared '?' parameters in CREATE VIEW, so use the relation API.
+    con.read_parquet(p).create_view("raw_trips", replace=True)
 
 def load_zone_lookup(con: duckdb.DuckDBPyConnection, path: str | Path | None) -> bool:
     if not path:

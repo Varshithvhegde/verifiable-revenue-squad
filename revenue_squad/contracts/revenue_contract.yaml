@@ -9,7 +9,7 @@ source_dataset: nyc_yellow_taxi_trip_records
 required_fields:
   pickup_location_id:
     aliases: [PULocationID, pu_location_id, pickup_location_id]
-    accepted_types: [BIGINT, INTEGER, SMALLINT, TINYINT, UBIGINT, VARCHAR, INTEGER]
+    accepted_types: [BIGINT, INTEGER, SMALLINT, TINYINT, UBIGINT, VARCHAR]
   payment_type:
     aliases: [payment_type, paymenttype]
     accepted_types: [BIGINT, INTEGER, SMALLINT, TINYINT, VARCHAR]
@@ -41,4 +41,12 @@ null_policy:
 negative_amount_policy: retain_and_report
 zero_amount_policy: retain_and_report
 unknown_payment_policy: retain_as_unknown
+payment_codes:
+  0: Flex Fare trip
+  1: Credit card
+  2: Cash
+  3: No charge
+  4: Dispute
+  5: Unknown
+  6: Voided trip
 zone_lookup: taxi_zone_lookup.csv
