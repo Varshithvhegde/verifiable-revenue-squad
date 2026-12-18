@@ -1,4 +1,4 @@
-from spyne_squad.orchestrator import SquadOrchestrator
+from revenue_squad.orchestrator import SquadOrchestrator
 
 def test_clean_run_accepts_and_reconciles(sample_files,tmp_path):
     parquet,zones=sample_files

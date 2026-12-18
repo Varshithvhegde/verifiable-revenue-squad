@@ -5,7 +5,7 @@ from .orchestrator import SquadOrchestrator
 from .download import download_month, download_zone_lookup
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(prog="spyne-squad",description="Verifiable NYC TLC revenue analytics squad")
+    parser=argparse.ArgumentParser(prog="revenue-squad",description="Verifiable NYC TLC revenue analytics squad")
     sub=parser.add_subparsers(dest="command",required=True)
     run=sub.add_parser("run",help="Run the squad for one month")
     run.add_argument("--month",required=True,help="YYYY-MM")

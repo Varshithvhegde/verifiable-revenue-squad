@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "spyne-agent-squad"
+name = "verifiable-revenue-squad"
 version = "0.1.0"
 description = "A deterministic-first, verifiable multi-agent revenue analytics squad for NYC TLC Parquet data"
 readme = "README.md"
@@ -12,19 +12,20 @@ dependencies = [
   "duckdb>=1.1,<2",
   "pydantic>=2.8,<3",
   "PyYAML>=6,<7",
+  "openai>=1.50,<2",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "ruff>=0.6,<1"]
 
 [project.scripts]
-spyne-squad = "spyne_squad.cli:main"
+revenue-squad = "revenue_squad.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["spyne_squad*"]
+include = ["revenue_squad*"]
 
 [tool.setuptools.package-data]
-spyne_squad = ["contracts/*.yaml"]
+revenue_squad = ["contracts/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

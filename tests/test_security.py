@@ -1,4 +1,4 @@
-from spyne_squad.orchestrator import SquadOrchestrator
+from revenue_squad.orchestrator import SquadOrchestrator
 
 def test_prompt_like_string_is_data_not_instruction(tmp_path):
     import duckdb, csv

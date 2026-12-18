@@ -4,8 +4,8 @@
 Run against one 2024 month and one 2025 month. Save each output under a stable run ID and include `report.json` and `trace.json` in the submission.
 
 ```bash
-spyne-squad run --month 2024-01 --parquet data/yellow_tripdata_2024-01.parquet --zone-lookup data/taxi_zone_lookup.csv --run-id clean-2024-01
-spyne-squad run --month 2025-01 --parquet data/yellow_tripdata_2025-01.parquet --zone-lookup data/taxi_zone_lookup.csv --run-id clean-2025-01
+revenue-squad run --month 2024-01 --parquet data/yellow_tripdata_2024-01.parquet --zone-lookup data/taxi_zone_lookup.csv --run-id clean-2024-01
+revenue-squad run --month 2025-01 --parquet data/yellow_tripdata_2025-01.parquet --zone-lookup data/taxi_zone_lookup.csv --run-id clean-2025-01
 ```
 
 ## 2. Drift handled

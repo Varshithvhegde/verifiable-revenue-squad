@@ -1,5 +1,5 @@
 import duckdb
-from spyne_squad.orchestrator import SquadOrchestrator
+from revenue_squad.orchestrator import SquadOrchestrator
 
 def test_allowlisted_alias_is_compatible(tmp_path):
     p=tmp_path/"alias.parquet"; c=duckdb.connect()

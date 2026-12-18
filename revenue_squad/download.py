@@ -9,7 +9,7 @@ ZONE_URL = "https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv"
 def download_file(url: str, destination: str | Path) -> Path:
     dest=Path(destination); dest.parent.mkdir(parents=True,exist_ok=True)
     tmp=dest.with_suffix(dest.suffix+".part")
-    req=Request(url,headers={"User-Agent":"spyne-agent-squad/0.1 (assignment data downloader)"})
+    req=Request(url,headers={"User-Agent":"verifiable-revenue-squad/0.1 (assignment data downloader)"})
     try:
         with urlopen(req,timeout=60) as response, tmp.open("wb") as out:
             shutil.copyfileobj(response,out)

@@ -1,4 +1,4 @@
-# Spyne Agent Squad — Verifiable Revenue Analytics
+# Verifiable Revenue Squad — Verifiable Revenue Analytics
 
 A deterministic-first, multi-agent-style system for producing monthly NYC Yellow Taxi revenue summaries by pickup zone and payment type. It profiles real Parquet data, detects schema drift, applies an explicit revenue contract, executes SQL in DuckDB, independently verifies results, persists evidence, and refuses unsafe outputs.
 
@@ -41,7 +41,7 @@ Requirements: Python 3.11+.
 
 ```bash
 git clone <your-repository-url>
-cd spyne-agent-squad
+cd verifiable-revenue-squad
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
@@ -50,14 +50,14 @@ pip install -e ".[dev]"
 Run using automatic downloads from NYC TLC: 
 
 ```bash
-spyne-squad run --month 2024-01 --run-id clean-2024-01
-spyne-squad run --month 2025-01 --run-id clean-2025-01
+revenue-squad run --month 2024-01 --run-id clean-2024-01
+revenue-squad run --month 2025-01 --run-id clean-2025-01
 ```
 
 Or provide local files:
 
 ```bash
-spyne-squad run \
+revenue-squad run \
   --month 2024-01 \
   --parquet data/yellow_tripdata_2024-01.parquet \
   --zone-lookup data/taxi_zone_lookup.csv \
@@ -76,12 +76,12 @@ NYC TLC monthly Parquet URL pattern: `https://d37ci6vzurychx.cloudfront.net/trip
 - Unknown payment codes: retain as their source value (or `Unknown` for missing).
 - Missing zone lookup: fall back to location IDs with a clear label; provide the official lookup for named pickup zones.
 
-See [`contracts/revenue_contract.yaml`](contracts/revenue_contract.yaml).
+See [`revenue_squad/contracts/revenue_contract.yaml`](revenue_squad/contracts/revenue_contract.yaml).
 
 ## CLI options
 
 ```text
-spyne-squad run --month YYYY-MM [--parquet PATH] [--zone-lookup PATH]
+revenue-squad run --month YYYY-MM [--parquet PATH] [--zone-lookup PATH]
                 [--contract PATH] [--run-id ID] [--resume]
                 [--max-repairs 0|1|2] [--data-dir data]
                 [--output-dir runs] [--db runs/state.sqlite]
