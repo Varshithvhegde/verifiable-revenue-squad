@@ -1,5 +1,6 @@
 from revenue_squad.orchestrator import SquadOrchestrator
 
+
 def test_clean_run_accepts_and_reconciles(sample_files,tmp_path):
     parquet,zones=sample_files
     result=SquadOrchestrator(db_path=tmp_path/"state.sqlite",output_dir=tmp_path/"runs").run("2024-01",str(parquet),str(zones),run_id="clean")

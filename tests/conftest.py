@@ -1,7 +1,8 @@
 import csv
-from pathlib import Path
+
 import duckdb
 import pytest
+
 
 @pytest.fixture
 def sample_files(tmp_path):
