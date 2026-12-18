@@ -488,17 +488,23 @@
           "nonfinite_revenue_rows": 0,
           "out_of_month_rows": 22
         }
+      },
+      {
+        "tool": "isolated_llm_audit_summary",
+        "hard_status": "ACCEPTED",
+        "llm_verdict": "ACCEPTED",
+        "audit_summary": "All hard verification checks have passed with no discrepancies found. The revenue and trip counts reconcile perfectly with the independent source data."
       }
     ],
-    "audit_summary": null
+    "audit_summary": "All hard verification checks have passed with no discrepancies found. The revenue and trip counts reconcile perfectly with the independent source data."
   },
   "llm_usage": {
-    "llm_calls": 0,
-    "prompt_tokens": 0,
-    "completion_tokens": 0,
-    "total_tokens": 0,
-    "estimated_cost_usd": 0.0,
-    "steps_used": 4
+    "llm_calls": 3,
+    "prompt_tokens": 2153,
+    "completion_tokens": 295,
+    "total_tokens": 2448,
+    "estimated_cost_usd": 0.00049995,
+    "steps_used": 7
   },
   "repair_attempts": 0,
   "rows": [
@@ -8553,5 +8559,5 @@
       "trip_count": 138
     }
   ],
-  "generated_at": "2026-12-18T04:27:11.487270+00:00"
+  "generated_at": "2026-12-18T04:29:22.722951+00:00"
 }

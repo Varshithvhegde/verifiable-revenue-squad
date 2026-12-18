@@ -1,5 +1,7 @@
 pickup_borough,pickup_zone,payment_type,revenue_usd,trip_count
 Manhattan,Midtown Center,Credit card,28.0,1
-Manhattan,Midtown Center,No charge,0.0,1
+Manhattan,Midtown Center,Dispute,0.0,1
 Manhattan,Upper East Side North,Cash,15.75,1
-Queens,JFK Airport,Flex Fare trip,37.5,2
+Queens,JFK Airport,Flex Fare trip,42.5,1
+Queens,JFK Airport,No charge,-5.0,1
+Unknown borough,Unknown zone,Flex Fare trip,19.25,1

@@ -3,10 +3,10 @@
     "stage": "STARTED",
     "event": "RUN_STARTED",
     "payload": {
-      "month": "2025-01",
+      "month": "2025-03",
       "source": "runs/tmp_refusal.parquet"
     },
-    "timestamp": 1797568045.081769
+    "timestamp": 1797568187.761865
   },
   {
     "stage": "PROFILE",
@@ -15,7 +15,7 @@
       "rows": 2,
       "columns": 4
     },
-    "timestamp": 1797568045.0831401
+    "timestamp": 1797568187.763413
   },
   {
     "stage": "DRIFT",
@@ -23,32 +23,122 @@
     "payload": {
       "status": "BREAKING",
       "mapping": {
-        "pickup_location_id": "PULocationID",
-        "payment_type": "payment_type"
+        "pickup_location_id": "pu_zone_id",
+        "payment_type": "pay_method",
+        "total_amount": "trip_distance"
       },
       "reasons": [
-        "Required field 'total_amount' not found. Allowed aliases: ['total_amount']"
+        "Required field 'pickup_location_id' not found. Found 'pu_zone_id' but it's not a direct alias.",
+        "Required field 'payment_type' not found. Found 'pay_method' but it's not a direct alias.",
+        "Required field 'total_amount' not found. 'trip_distance' cannot be mapped to 'total_amount' due to incompatible semantics."
       ],
-      "schema_fingerprint": "f8204d7a351fc75c93b03e5d08975d68941fbb1dbed0c2b714b5d8ce325682b0",
-      "llm_used": false,
-      "tool_calls": []
+      "schema_fingerprint": "849cd5b34d4fea31d7d1692a05683d6434501238b07356e9d60e4b5d1bfa9a8c",
+      "llm_used": true,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "describe_raw_trips",
+          "arguments": {},
+          "result": {
+            "row_count": 2,
+            "columns": [
+              {
+                "name": "tpep_pickup_datetime",
+                "type": "TIMESTAMP"
+              },
+              {
+                "name": "pu_zone_id",
+                "type": "INTEGER"
+              },
+              {
+                "name": "pay_method",
+                "type": "INTEGER"
+              },
+              {
+                "name": "trip_distance",
+                "type": "DECIMAL(2,1)"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "tool": "inspect_column_stats",
+          "arguments": {
+            "column_name": "pu_zone_id"
+          },
+          "result": {
+            "column_name": "pu_zone_id",
+            "physical_type": "INTEGER",
+            "null_pct": 0.0,
+            "distinct_count": 2,
+            "min_value": "132",
+            "max_value": "161",
+            "nonfinite_count": 0,
+            "sample_values": [
+              "[UNTRUSTED_DATA] 132",
+              "[UNTRUSTED_DATA] 161"
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "tool": "inspect_column_stats",
+          "arguments": {
+            "column_name": "pay_method"
+          },
+          "result": {
+            "column_name": "pay_method",
+            "physical_type": "INTEGER",
+            "null_pct": 0.0,
+            "distinct_count": 2,
+            "min_value": "1",
+            "max_value": "2",
+            "nonfinite_count": 0,
+            "sample_values": [
+              "[UNTRUSTED_DATA] 1",
+              "[UNTRUSTED_DATA] 2"
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "tool": "inspect_column_stats",
+          "arguments": {
+            "column_name": "trip_distance"
+          },
+          "result": {
+            "column_name": "trip_distance",
+            "physical_type": "DECIMAL(2,1)",
+            "null_pct": 0.0,
+            "distinct_count": 2,
+            "min_value": "1.8",
+            "max_value": "4.2",
+            "nonfinite_count": 0,
+            "sample_values": [
+              "[UNTRUSTED_DATA] 4.2",
+              "[UNTRUSTED_DATA] 1.8"
+            ]
+          }
+        }
+      ]
     },
-    "timestamp": 1797568045.0837069
+    "timestamp": 1797568192.685389
   },
   {
     "stage": "REFUSAL",
     "event": "REPORT_REFUSED",
     "payload": {
-      "reason": "Schema drift decision: BREAKING. Required field 'total_amount' not found. Allowed aliases: ['total_amount']",
+      "reason": "Schema drift decision: BREAKING. Required field 'pickup_location_id' not found. Found 'pu_zone_id' but it's not a direct alias.; Required field 'payment_type' not found. Found 'pay_method' but it's not a direct alias.; Required field 'total_amount' not found. 'trip_distance' cannot be mapped to 'total_amount' due to incompatible semantics.",
       "llm_usage": {
-        "llm_calls": 0,
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "estimated_cost_usd": 0.0,
-        "steps_used": 2
+        "llm_calls": 3,
+        "prompt_tokens": 3129,
+        "completion_tokens": 211,
+        "total_tokens": 3340,
+        "estimated_cost_usd": 0.00059595,
+        "steps_used": 5
       }
     },
-    "timestamp": 1797568045.084137
+    "timestamp": 1797568192.686126
   }
 ]

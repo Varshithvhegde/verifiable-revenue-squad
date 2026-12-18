@@ -1,94 +1,193 @@
 {
   "status": "ACCEPTED",
   "run_id": "drift_handled",
-  "month": "2025-01",
+  "month": "2025-02",
   "contract_version": "1.0.0",
   "revenue_definition": "Gross passenger trip charges are the sum of the source total_amount field, in USD, grouped by pickup taxi zone and payment type. The source field is authoritative; fare components are not recomputed or added independently.",
   "currency": "USD",
-  "source_fingerprint": "502498cb69aa2f6ab7216b498c5c5b14ae98a0b1d063a2c08412fcb73b645c8b",
-  "schema_fingerprint": "f28c4954e3cceb836f1fce3956a3683bd074eb41e2229b6da27264e61c09f5af",
+  "source_fingerprint": "8c418cd9441556c7c50f81cb45bb2c6b52f0d322b9181d9e61a3e38da535b7d2",
+  "schema_fingerprint": "041413b08075a2ef221aa3233e391bde51f9b864ac57d956a4051666f482cd62",
   "zone_lookup_fingerprint": "1a99e105092230f8620f301edcca7f80d3080642ff404d28ed957d3fa222c8ed",
   "contract_fingerprint": "6b955c4a8053fda06e3b0a0acbd743526bcc488529492b8d6aecedaf676fce1d",
-  "pipeline_fingerprint": "ff4856a2843cc2bc4c7118ea001f7023cda786164d38323f17b1fe0d769a3a5c",
+  "pipeline_fingerprint": "6febbe0e239004774029150d12b80b6b5a56975cd95917f3803058bdedf62963",
   "schema_mapping": {
-    "pickup_location_id": "pickup_location_id",
-    "payment_type": "paymenttype",
-    "total_amount": "total_amount"
+    "pickup_location_id": "pu_zone_id",
+    "payment_type": "pay_method",
+    "total_amount": "trip_total_usd"
   },
   "drift_decision": {
-    "status": "COMPATIBLE",
+    "status": "ADAPTED",
     "mapping": {
-      "pickup_location_id": "pickup_location_id",
-      "payment_type": "paymenttype",
-      "total_amount": "total_amount"
+      "pickup_location_id": "pu_zone_id",
+      "payment_type": "pay_method",
+      "total_amount": "trip_total_usd"
     },
     "reasons": [
-      "Non-breaking additive schema drift detected; unrecognized columns are not used: ['unexpected_col']",
-      "All required fields resolved through allow-listed aliases and accepted physical types"
+      "Non-breaking additive schema drift detected; unrecognized columns are not used: ['unexpected_note']"
     ],
-    "schema_fingerprint": "f28c4954e3cceb836f1fce3956a3683bd074eb41e2229b6da27264e61c09f5af",
-    "llm_used": false,
-    "tool_calls": []
+    "schema_fingerprint": "041413b08075a2ef221aa3233e391bde51f9b864ac57d956a4051666f482cd62",
+    "llm_used": true,
+    "tool_calls": [
+      {
+        "turn": 1,
+        "tool": "describe_raw_trips",
+        "arguments": {},
+        "result": {
+          "row_count": 6,
+          "columns": [
+            {
+              "name": "tpep_pickup_datetime",
+              "type": "TIMESTAMP"
+            },
+            {
+              "name": "pu_zone_id",
+              "type": "INTEGER"
+            },
+            {
+              "name": "pay_method",
+              "type": "INTEGER"
+            },
+            {
+              "name": "trip_total_usd",
+              "type": "DECIMAL(4,2)"
+            },
+            {
+              "name": "unexpected_note",
+              "type": "VARCHAR"
+            }
+          ]
+        }
+      },
+      {
+        "turn": 2,
+        "tool": "inspect_column_stats",
+        "arguments": {
+          "column_name": "pu_zone_id"
+        },
+        "result": {
+          "column_name": "pu_zone_id",
+          "physical_type": "INTEGER",
+          "null_pct": 16.6667,
+          "distinct_count": 3,
+          "min_value": "132",
+          "max_value": "236",
+          "nonfinite_count": 0,
+          "sample_values": [
+            "[UNTRUSTED_DATA] 132",
+            "[UNTRUSTED_DATA] 161",
+            "[UNTRUSTED_DATA] 236",
+            "[UNTRUSTED_DATA] 132",
+            "[UNTRUSTED_DATA] 161"
+          ]
+        }
+      },
+      {
+        "turn": 2,
+        "tool": "inspect_column_stats",
+        "arguments": {
+          "column_name": "pay_method"
+        },
+        "result": {
+          "column_name": "pay_method",
+          "physical_type": "INTEGER",
+          "null_pct": 0.0,
+          "distinct_count": 5,
+          "min_value": "0",
+          "max_value": "4",
+          "nonfinite_count": 0,
+          "sample_values": [
+            "[UNTRUSTED_DATA] 0",
+            "[UNTRUSTED_DATA] 1",
+            "[UNTRUSTED_DATA] 2",
+            "[UNTRUSTED_DATA] 0",
+            "[UNTRUSTED_DATA] 3"
+          ]
+        }
+      },
+      {
+        "turn": 2,
+        "tool": "inspect_column_stats",
+        "arguments": {
+          "column_name": "trip_total_usd"
+        },
+        "result": {
+          "column_name": "trip_total_usd",
+          "physical_type": "DECIMAL(4,2)",
+          "null_pct": 0.0,
+          "distinct_count": 6,
+          "min_value": "-5.00",
+          "max_value": "42.50",
+          "nonfinite_count": 0,
+          "sample_values": [
+            "[UNTRUSTED_DATA] 42.50",
+            "[UNTRUSTED_DATA] 28.00",
+            "[UNTRUSTED_DATA] 15.75",
+            "[UNTRUSTED_DATA] 19.25",
+            "[UNTRUSTED_DATA] -5.00"
+          ]
+        }
+      }
+    ]
   },
   "zone_lookup_used": true,
   "profile": {
-    "row_count": 5,
+    "row_count": 6,
     "columns": [
       {
         "name": "tpep_pickup_datetime",
         "logical_type": "TIMESTAMP",
         "null_count": 0,
         "null_pct": 0.0,
-        "distinct_count": 5,
+        "distinct_count": 6,
         "nonfinite_count": 0,
         "min_value": null,
         "max_value": null
       },
       {
-        "name": "pickup_location_id",
+        "name": "pu_zone_id",
         "logical_type": "INTEGER",
-        "null_count": 0,
-        "null_pct": 0.0,
+        "null_count": 1,
+        "null_pct": 16.6667,
         "distinct_count": 3,
         "nonfinite_count": 0,
         "min_value": "132",
         "max_value": "236"
       },
       {
-        "name": "paymenttype",
+        "name": "pay_method",
         "logical_type": "INTEGER",
         "null_count": 0,
         "null_pct": 0.0,
-        "distinct_count": 4,
+        "distinct_count": 5,
         "nonfinite_count": 0,
         "min_value": "0",
-        "max_value": "3"
+        "max_value": "4"
       },
       {
-        "name": "total_amount",
+        "name": "trip_total_usd",
         "logical_type": "DECIMAL(4,2)",
         "null_count": 0,
         "null_pct": 0.0,
-        "distinct_count": 5,
+        "distinct_count": 6,
         "nonfinite_count": 0,
         "min_value": "-5.00",
         "max_value": "42.50"
       },
       {
-        "name": "unexpected_col",
+        "name": "unexpected_note",
         "logical_type": "VARCHAR",
         "null_count": 0,
         "null_pct": 0.0,
-        "distinct_count": 5,
+        "distinct_count": 6,
         "nonfinite_count": 0,
         "min_value": null,
         "max_value": null
       }
     ],
-    "source_fingerprint": "502498cb69aa2f6ab7216b498c5c5b14ae98a0b1d063a2c08412fcb73b645c8b",
-    "source_path": "runs/tmp_drift.parquet",
-    "min_pickup_datetime": "2025-01-15T10:00:00",
-    "max_pickup_datetime": "2025-01-15T14:00:00",
+    "source_fingerprint": "8c418cd9441556c7c50f81cb45bb2c6b52f0d322b9181d9e61a3e38da535b7d2",
+    "source_path": "runs/tmp_unseen_drift.parquet",
+    "min_pickup_datetime": "2025-02-10T08:15:00",
+    "max_pickup_datetime": "2025-02-10T13:30:00",
     "out_of_month_rows": 0,
     "warnings": [
       "Distinct counts are approximate (DuckDB APPROX_COUNT_DISTINCT)."
@@ -103,9 +202,9 @@
         "passed": true,
         "detail": "Verifier independently resolves the required source fields",
         "actual": {
-          "pickup_location_id": "pickup_location_id",
-          "payment_type": "paymenttype",
-          "total_amount": "total_amount"
+          "pickup_location_id": "pu_zone_id",
+          "payment_type": "pay_method",
+          "total_amount": "trip_total_usd"
         }
       },
       {
@@ -133,27 +232,27 @@
         "name": "unique_group_keys",
         "passed": true,
         "detail": "Each borough/zone/payment group must appear exactly once with valid fields",
-        "actual": 4
+        "actual": 6
       },
       {
         "name": "group_by_group_reconciliation",
         "passed": true,
         "detail": "Every published borough/zone/payment group must match independently recomputed revenue and trip count",
         "actual": {
-          "expected_groups": 4,
-          "actual_groups": 4,
+          "expected_groups": 6,
+          "actual_groups": 6,
           "same_keys": true
         }
       },
       {
         "name": "raw_source_reconciliation",
         "passed": true,
-        "detail": "Grouped output must reconcile directly to raw_trips COUNT(*)=5 and SUM=81.2500 without zone join",
+        "detail": "Grouped output must reconcile directly to raw_trips COUNT(*)=6 and SUM=100.5000 without zone join",
         "actual": {
-          "output_count": 5,
-          "raw_count": 5,
-          "output_total": 81.25,
-          "raw_total": 81.25,
+          "output_count": 6,
+          "raw_count": 6,
+          "output_total": 100.5,
+          "raw_total": 100.5,
           "tolerance": 0.01
         }
       },
@@ -162,18 +261,18 @@
         "passed": true,
         "detail": "Grouped output must reconcile to independent source SUM within 0.01000000",
         "actual": {
-          "output": 81.25,
-          "independent": 81.25,
+          "output": 100.5,
+          "independent": 100.5,
           "tolerance": 0.01
         }
       },
       {
         "name": "row_count_reconciliation",
         "passed": true,
-        "detail": "Grouped trip counts (5) must equal source rows (5)",
+        "detail": "Grouped trip counts (6) must equal source rows (6)",
         "actual": {
-          "output": 5,
-          "source": 5
+          "output": 6,
+          "source": 6
         }
       },
       {
@@ -185,12 +284,12 @@
       {
         "name": "month_consistency",
         "passed": true,
-        "detail": "Out-of-month rows for 2025-01 (tpep_pickup_datetime): 0/5 (0.0000%, max allowed 5.0%)",
+        "detail": "Out-of-month rows for 2025-02 (tpep_pickup_datetime): 0/6 (0.0000%, max allowed 5.0%)",
         "actual": {
-          "month": "2025-01",
+          "month": "2025-02",
           "datetime_column": "tpep_pickup_datetime",
           "out_of_month_rows": 0,
-          "source_rows": 5,
+          "source_rows": 6,
           "out_of_month_pct": 0.0
         }
       },
@@ -209,9 +308,9 @@
     ],
     "errors": [],
     "metrics": {
-      "source_rows": 5,
-      "output_groups": 4,
-      "revenue_usd": 81.25,
+      "source_rows": 6,
+      "output_groups": 6,
+      "revenue_usd": 100.5,
       "negative_rows": 1,
       "zero_rows": 1,
       "null_revenue_rows": 0,
@@ -225,9 +324,9 @@
         "passed": true,
         "detail": "Verifier independently resolves the required source fields",
         "actual": {
-          "pickup_location_id": "pickup_location_id",
-          "payment_type": "paymenttype",
-          "total_amount": "total_amount"
+          "pickup_location_id": "pu_zone_id",
+          "payment_type": "pay_method",
+          "total_amount": "trip_total_usd"
         }
       },
       {
@@ -259,7 +358,7 @@
         "check": "unique_group_keys",
         "passed": true,
         "detail": "Each borough/zone/payment group must appear exactly once with valid fields",
-        "actual": 4
+        "actual": 6
       },
       {
         "tool": "independent_duckdb_check",
@@ -267,8 +366,8 @@
         "passed": true,
         "detail": "Every published borough/zone/payment group must match independently recomputed revenue and trip count",
         "actual": {
-          "expected_groups": 4,
-          "actual_groups": 4,
+          "expected_groups": 6,
+          "actual_groups": 6,
           "same_keys": true
         }
       },
@@ -276,12 +375,12 @@
         "tool": "independent_duckdb_check",
         "check": "raw_source_reconciliation",
         "passed": true,
-        "detail": "Grouped output must reconcile directly to raw_trips COUNT(*)=5 and SUM=81.2500 without zone join",
+        "detail": "Grouped output must reconcile directly to raw_trips COUNT(*)=6 and SUM=100.5000 without zone join",
         "actual": {
-          "output_count": 5,
-          "raw_count": 5,
-          "output_total": 81.25,
-          "raw_total": 81.25,
+          "output_count": 6,
+          "raw_count": 6,
+          "output_total": 100.5,
+          "raw_total": 100.5,
           "tolerance": 0.01
         }
       },
@@ -291,8 +390,8 @@
         "passed": true,
         "detail": "Grouped output must reconcile to independent source SUM within 0.01000000",
         "actual": {
-          "output": 81.25,
-          "independent": 81.25,
+          "output": 100.5,
+          "independent": 100.5,
           "tolerance": 0.01
         }
       },
@@ -300,10 +399,10 @@
         "tool": "independent_duckdb_check",
         "check": "row_count_reconciliation",
         "passed": true,
-        "detail": "Grouped trip counts (5) must equal source rows (5)",
+        "detail": "Grouped trip counts (6) must equal source rows (6)",
         "actual": {
-          "output": 5,
-          "source": 5
+          "output": 6,
+          "source": 6
         }
       },
       {
@@ -317,12 +416,12 @@
         "tool": "independent_duckdb_check",
         "check": "month_consistency",
         "passed": true,
-        "detail": "Out-of-month rows for 2025-01 (tpep_pickup_datetime): 0/5 (0.0000%, max allowed 5.0%)",
+        "detail": "Out-of-month rows for 2025-02 (tpep_pickup_datetime): 0/6 (0.0000%, max allowed 5.0%)",
         "actual": {
-          "month": "2025-01",
+          "month": "2025-02",
           "datetime_column": "tpep_pickup_datetime",
           "out_of_month_rows": 0,
-          "source_rows": 5,
+          "source_rows": 6,
           "out_of_month_pct": 0.0
         }
       },
@@ -338,17 +437,23 @@
           "nonfinite_revenue_rows": 0,
           "out_of_month_rows": 0
         }
+      },
+      {
+        "tool": "isolated_llm_audit_summary",
+        "hard_status": "ACCEPTED",
+        "llm_verdict": "ACCEPTED",
+        "audit_summary": "All hard verification checks have been successfully passed, confirming the integrity and accuracy of the financial records. The contract's policies and metrics align properly with the expected standards."
       }
     ],
-    "audit_summary": null
+    "audit_summary": "All hard verification checks have been successfully passed, confirming the integrity and accuracy of the financial records. The contract's policies and metrics align properly with the expected standards."
   },
   "llm_usage": {
-    "llm_calls": 0,
-    "prompt_tokens": 0,
-    "completion_tokens": 0,
-    "total_tokens": 0,
-    "estimated_cost_usd": 0.0,
-    "steps_used": 4
+    "llm_calls": 6,
+    "prompt_tokens": 5202,
+    "completion_tokens": 413,
+    "total_tokens": 5615,
+    "estimated_cost_usd": 0.0010281,
+    "steps_used": 10
   },
   "repair_attempts": 0,
   "rows": [
@@ -362,7 +467,7 @@
     {
       "pickup_borough": "Manhattan",
       "pickup_zone": "Midtown Center",
-      "payment_type": "No charge",
+      "payment_type": "Dispute",
       "revenue_usd": 0.0,
       "trip_count": 1
     },
@@ -377,9 +482,23 @@
       "pickup_borough": "Queens",
       "pickup_zone": "JFK Airport",
       "payment_type": "Flex Fare trip",
-      "revenue_usd": 37.5,
-      "trip_count": 2
+      "revenue_usd": 42.5,
+      "trip_count": 1
+    },
+    {
+      "pickup_borough": "Queens",
+      "pickup_zone": "JFK Airport",
+      "payment_type": "No charge",
+      "revenue_usd": -5.0,
+      "trip_count": 1
+    },
+    {
+      "pickup_borough": "Unknown borough",
+      "pickup_zone": "Unknown zone",
+      "payment_type": "Flex Fare trip",
+      "revenue_usd": 19.25,
+      "trip_count": 1
     }
   ],
-  "generated_at": "2026-12-18T04:27:24.905030+00:00"
+  "generated_at": "2026-12-18T04:29:40.244660+00:00"
 }

@@ -6,7 +6,7 @@
       "month": "2024-01",
       "source": "data/yellow_tripdata_2024-01.parquet"
     },
-    "timestamp": 1797568029.876757
+    "timestamp": 1797568147.169305
   },
   {
     "stage": "PROFILE",
@@ -15,7 +15,7 @@
       "rows": 2964624,
       "columns": 19
     },
-    "timestamp": 1797568030.1888452
+    "timestamp": 1797568147.486439
   },
   {
     "stage": "DRIFT",
@@ -34,7 +34,134 @@
       "llm_used": false,
       "tool_calls": []
     },
-    "timestamp": 1797568030.190387
+    "timestamp": 1797568147.4875362
+  },
+  {
+    "stage": "QUERY",
+    "event": "BUILDER_TOOLS",
+    "payload": {
+      "attempt": 0,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "describe_reportable_trips",
+          "arguments": {},
+          "result": {
+            "view": "reportable_trips",
+            "row_count": 2964624,
+            "columns": [
+              {
+                "name": "pickup_zone",
+                "type": "VARCHAR"
+              },
+              {
+                "name": "pickup_borough",
+                "type": "VARCHAR"
+              },
+              {
+                "name": "payment_type",
+                "type": "VARCHAR"
+              },
+              {
+                "name": "total_amount",
+                "type": "DOUBLE"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "tool": "dry_run_select",
+          "arguments": {
+            "sql": "SELECT pickup_borough, pickup_zone, payment_type,\n       ROUND(SUM(total_amount), 2) AS revenue_usd, COUNT(*) AS trip_count\nFROM reportable_trips\nGROUP BY pickup_borough, pickup_zone, payment_type\nORDER BY pickup_borough, pickup_zone, payment_type"
+          },
+          "result": {
+            "valid": true,
+            "columns": [
+              "pickup_borough",
+              "pickup_zone",
+              "payment_type",
+              "revenue_usd",
+              "trip_count"
+            ],
+            "untrusted_data_preview": [
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Allerton/Pelham Gardens",
+                "payment_type": "Cash",
+                "revenue_usd": 128.14,
+                "trip_count": 7
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Allerton/Pelham Gardens",
+                "payment_type": "Credit card",
+                "revenue_usd": 3908.36,
+                "trip_count": 81
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Allerton/Pelham Gardens",
+                "payment_type": "Flex Fare trip",
+                "revenue_usd": 545.58,
+                "trip_count": 17
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Bedford Park",
+                "payment_type": "Cash",
+                "revenue_usd": 200.3,
+                "trip_count": 16
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Bedford Park",
+                "payment_type": "Credit card",
+                "revenue_usd": 6251.12,
+                "trip_count": 144
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Bedford Park",
+                "payment_type": "Dispute",
+                "revenue_usd": 0.0,
+                "trip_count": 2
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Bedford Park",
+                "payment_type": "Flex Fare trip",
+                "revenue_usd": 1138.82,
+                "trip_count": 25
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Belmont",
+                "payment_type": "Cash",
+                "revenue_usd": 87.3,
+                "trip_count": 7
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Belmont",
+                "payment_type": "Credit card",
+                "revenue_usd": 4287.85,
+                "trip_count": 103
+              },
+              {
+                "pickup_borough": "Bronx",
+                "pickup_zone": "Belmont",
+                "payment_type": "Flex Fare trip",
+                "revenue_usd": 556.74,
+                "trip_count": 18
+              }
+            ],
+            "preview_count": 10
+          }
+        }
+      ]
+    },
+    "timestamp": 1797568154.269892
   },
   {
     "stage": "QUERY",
@@ -43,7 +170,7 @@
       "attempt": 0,
       "sql": "SELECT pickup_borough, pickup_zone, payment_type,\n       ROUND(SUM(total_amount), 2) AS revenue_usd, COUNT(*) AS trip_count\nFROM reportable_trips\nGROUP BY pickup_borough, pickup_zone, payment_type\nORDER BY pickup_borough, pickup_zone, payment_type"
     },
-    "timestamp": 1797568030.20133
+    "timestamp": 1797568154.2704508
   },
   {
     "stage": "QUERY",
@@ -51,7 +178,7 @@
     "payload": {
       "groups": 1102
     },
-    "timestamp": 1797568030.2863202
+    "timestamp": 1797568154.371243
   },
   {
     "stage": "VERIFY",
@@ -189,11 +316,17 @@
             "nonfinite_revenue_rows": 0,
             "out_of_month_rows": 18
           }
+        },
+        {
+          "tool": "isolated_llm_audit_summary",
+          "hard_status": "ACCEPTED",
+          "llm_verdict": "ACCEPTED",
+          "audit_summary": "All verification checks passed successfully, demonstrating adherence to policies and accurate data handling. The financial metrics align with expected findings, confirming the integrity of the revenue reporting."
         }
       ],
-      "audit_summary": null
+      "audit_summary": "All verification checks passed successfully, demonstrating adherence to policies and accurate data handling. The financial metrics align with expected findings, confirming the integrity of the revenue reporting."
     },
-    "timestamp": 1797568030.572927
+    "timestamp": 1797568156.012945
   },
   {
     "stage": "PUBLISH",
@@ -202,14 +335,14 @@
       "groups": 1102,
       "revenue_usd": 79456384.27999994,
       "llm_usage": {
-        "llm_calls": 0,
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "estimated_cost_usd": 0.0,
-        "steps_used": 4
+        "llm_calls": 3,
+        "prompt_tokens": 2149,
+        "completion_tokens": 271,
+        "total_tokens": 2420,
+        "estimated_cost_usd": 0.00048495,
+        "steps_used": 7
       }
     },
-    "timestamp": 1797568030.574343
+    "timestamp": 1797568156.0154948
   }
 ]
