@@ -1,0 +1,216 @@
+[
+  {
+    "stage": "STARTED",
+    "event": "RUN_STARTED",
+    "payload": {
+      "month": "2025-01",
+      "source": "runs/tmp_drift.parquet"
+    },
+    "timestamp": 1797568044.887585
+  },
+  {
+    "stage": "PROFILE",
+    "event": "PROFILE_COMPLETED",
+    "payload": {
+      "rows": 5,
+      "columns": 5
+    },
+    "timestamp": 1797568044.891093
+  },
+  {
+    "stage": "DRIFT",
+    "event": "COMPATIBLE",
+    "payload": {
+      "status": "COMPATIBLE",
+      "mapping": {
+        "pickup_location_id": "pickup_location_id",
+        "payment_type": "paymenttype",
+        "total_amount": "total_amount"
+      },
+      "reasons": [
+        "Non-breaking additive schema drift detected; unrecognized columns are not used: ['unexpected_col']",
+        "All required fields resolved through allow-listed aliases and accepted physical types"
+      ],
+      "schema_fingerprint": "f28c4954e3cceb836f1fce3956a3683bd074eb41e2229b6da27264e61c09f5af",
+      "llm_used": false,
+      "tool_calls": []
+    },
+    "timestamp": 1797568044.891587
+  },
+  {
+    "stage": "QUERY",
+    "event": "QUERY_ATTEMPT",
+    "payload": {
+      "attempt": 0,
+      "sql": "SELECT pickup_borough, pickup_zone, payment_type,\n       ROUND(SUM(total_amount), 2) AS revenue_usd, COUNT(*) AS trip_count\nFROM reportable_trips\nGROUP BY pickup_borough, pickup_zone, payment_type\nORDER BY pickup_borough, pickup_zone, payment_type"
+    },
+    "timestamp": 1797568044.893985
+  },
+  {
+    "stage": "QUERY",
+    "event": "QUERY_OUTPUT_CHECKPOINTED",
+    "payload": {
+      "groups": 4
+    },
+    "timestamp": 1797568044.899863
+  },
+  {
+    "stage": "VERIFY",
+    "event": "ACCEPTED",
+    "payload": {
+      "attempt": 0,
+      "errors": [],
+      "metrics": {
+        "source_rows": 5,
+        "output_groups": 4,
+        "revenue_usd": 81.25,
+        "negative_rows": 1,
+        "zero_rows": 1,
+        "null_revenue_rows": 0,
+        "nonfinite_revenue_rows": 0,
+        "out_of_month_rows": 0
+      },
+      "tool_calls": [
+        {
+          "tool": "independent_duckdb_check",
+          "check": "independent_mapping",
+          "passed": true,
+          "detail": "Verifier independently resolves the required source fields",
+          "actual": {
+            "pickup_location_id": "pickup_location_id",
+            "payment_type": "paymenttype",
+            "total_amount": "total_amount"
+          }
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "no_null_revenue",
+          "passed": true,
+          "detail": "Null total_amount rows must be zero; observed 0",
+          "actual": 0
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "no_nonfinite_revenue",
+          "passed": true,
+          "detail": "Non-finite (NaN/Inf) total_amount rows must be zero; observed 0",
+          "actual": 0
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "valid_numeric_coercions",
+          "passed": true,
+          "detail": "Invalid non-null pickup IDs=0, invalid non-null amounts=0",
+          "actual": {
+            "malformed_pickup": 0,
+            "malformed_amount": 0
+          }
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "unique_group_keys",
+          "passed": true,
+          "detail": "Each borough/zone/payment group must appear exactly once with valid fields",
+          "actual": 4
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "group_by_group_reconciliation",
+          "passed": true,
+          "detail": "Every published borough/zone/payment group must match independently recomputed revenue and trip count",
+          "actual": {
+            "expected_groups": 4,
+            "actual_groups": 4,
+            "same_keys": true
+          }
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "raw_source_reconciliation",
+          "passed": true,
+          "detail": "Grouped output must reconcile directly to raw_trips COUNT(*)=5 and SUM=81.2500 without zone join",
+          "actual": {
+            "output_count": 5,
+            "raw_count": 5,
+            "output_total": 81.25,
+            "raw_total": 81.25,
+            "tolerance": 0.01
+          }
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "revenue_reconciliation",
+          "passed": true,
+          "detail": "Grouped output must reconcile to independent source SUM within 0.01000000",
+          "actual": {
+            "output": 81.25,
+            "independent": 81.25,
+            "tolerance": 0.01
+          }
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "row_count_reconciliation",
+          "passed": true,
+          "detail": "Grouped trip counts (5) must equal source rows (5)",
+          "actual": {
+            "output": 5,
+            "source": 5
+          }
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "finite_revenue",
+          "passed": true,
+          "detail": "All output revenue values must be finite",
+          "actual": null
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "month_consistency",
+          "passed": true,
+          "detail": "Out-of-month rows for 2025-01 (tpep_pickup_datetime): 0/5 (0.0000%, max allowed 5.0%)",
+          "actual": {
+            "month": "2025-01",
+            "datetime_column": "tpep_pickup_datetime",
+            "out_of_month_rows": 0,
+            "source_rows": 5,
+            "out_of_month_pct": 0.0
+          }
+        },
+        {
+          "tool": "independent_duckdb_check",
+          "check": "negative_and_zero_values_reported",
+          "passed": true,
+          "detail": "Negative, zero, null, non-finite, and out-of-month counts recorded under contract policy",
+          "actual": {
+            "negative_rows": 1,
+            "zero_rows": 1,
+            "null_revenue_rows": 0,
+            "nonfinite_revenue_rows": 0,
+            "out_of_month_rows": 0
+          }
+        }
+      ],
+      "audit_summary": null
+    },
+    "timestamp": 1797568044.904929
+  },
+  {
+    "stage": "PUBLISH",
+    "event": "REPORT_ACCEPTED",
+    "payload": {
+      "groups": 4,
+      "revenue_usd": 81.25,
+      "llm_usage": {
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "steps_used": 4
+      }
+    },
+    "timestamp": 1797568044.905419
+  }
+]

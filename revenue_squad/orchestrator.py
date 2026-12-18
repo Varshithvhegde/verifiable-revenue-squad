@@ -78,7 +78,7 @@ class SquadOrchestrator:
         source_fp = sha256_file(parquet_path)
         zone_fp = sha256_file(zone_lookup_path) if zone_lookup_path else "no-zone-lookup"
         contract_fp = sha256_text(json.dumps(self.contract, sort_keys=True))
-        pipeline_fp = sha256_text(f"{source_fp}:{zone_fp}:{contract_fp}")
+        pipeline_fp = sha256_text(f"{month}|{source_fp}|{zone_fp}|{contract_fp}")
 
         if resume:
             cached_final = store.load(run_id, "final_report")
@@ -117,15 +117,26 @@ class SquadOrchestrator:
             has_zones = load_zone_lookup(con, zone_lookup_path)
             store.event(run_id, "STARTED", "RUN_STARTED", {"month": month, "source": str(parquet_path)})
 
-            # Reuse profile only if source fingerprint is unchanged; otherwise recompute.
+            # Reuse profile only if both source fingerprint and month match; otherwise recompute.
             old_profile = store.load(run_id, "profile") if resume else None
+            old_profile_meta = store.load(run_id, "profile_meta") if resume else None
+            runs_row = store.conn.execute("SELECT month FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            stored_profile_month = (
+                old_profile_meta.get("month")
+                if isinstance(old_profile_meta, dict)
+                else (runs_row[0] if runs_row else None)
+            )
+            month_unchanged = stored_profile_month == month
             source_unchanged = bool(
                 isinstance(old_profile, dict) and old_profile.get("source_fingerprint") == source_fp
             )
-            if source_unchanged:
+            if source_unchanged and month_unchanged:
                 profile = DatasetProfile.model_validate(old_profile)
-                store.event(run_id, "PROFILE", "RESUMED_ARTIFACT", {"fingerprint": source_fp})
+                store.event(run_id, "PROFILE", "RESUMED_ARTIFACT", {"fingerprint": source_fp, "month": month})
             else:
+                if runs_row and runs_row[0] != month:
+                    store.conn.execute("UPDATE runs SET month=? WHERE run_id=?", (month, run_id))
+                    store.conn.commit()
                 profile = self.profiler.run(
                     con,
                     parquet_path,
@@ -134,6 +145,11 @@ class SquadOrchestrator:
                     tracker=tracker,
                 )
                 store.save(run_id, "profile", profile.model_dump(mode="json"))
+                store.save(
+                    run_id,
+                    "profile_meta",
+                    {"month": month, "source_fingerprint": source_fp},
+                )
                 store.set_stage(run_id, "PROFILED", source_fingerprint=source_fp)
                 store.event(
                     run_id,
@@ -142,13 +158,23 @@ class SquadOrchestrator:
                     {"rows": profile.row_count, "columns": len(profile.columns)},
                 )
                 if old_profile:
-                    store.event(run_id, "RESUME", "SOURCE_CHANGED_RECOMPUTED", {})
+                    if not source_unchanged:
+                        store.event(run_id, "RESUME", "SOURCE_CHANGED_RECOMPUTED", {})
+                    if not month_unchanged:
+                        store.event(
+                            run_id,
+                            "RESUME",
+                            "MONTH_CHANGED_RECOMPUTED",
+                            {"previous_month": stored_profile_month, "month": month},
+                        )
             profile_json = profile.model_dump(mode="json")
 
-            # Reuse drift artifact only when both source_fingerprint and contract_fingerprint match.
+            # Reuse drift artifact only when month, source_fingerprint, and contract_fingerprint match.
             old_drift = store.load(run_id, "drift") if resume else None
             drift_unchanged = bool(
-                isinstance(old_drift, dict)
+                month_unchanged
+                and isinstance(old_drift, dict)
+                and old_drift.get("month", month) == month
                 and old_drift.get("source_fingerprint") == source_fp
                 and old_drift.get("contract_fingerprint") == contract_fp
                 and isinstance(old_drift.get("decision"), dict)
@@ -173,6 +199,7 @@ class SquadOrchestrator:
                     run_id,
                     "drift",
                     {
+                        "month": month,
                         "source_fingerprint": source_fp,
                         "contract_fingerprint": contract_fp,
                         "decision": drift.model_dump(mode="json"),
@@ -208,6 +235,7 @@ class SquadOrchestrator:
                 drift.mapping,
                 has_zones,
                 normalize_float_ints=(drift.status == "ADAPTED"),
+                contract=self.contract,
             )
             malformed_pickup = int(
                 con.execute(

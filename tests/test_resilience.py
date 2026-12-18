@@ -9,7 +9,9 @@ from typing import Any
 
 import duckdb
 import pytest
+import yaml
 
+from revenue_squad.agents.query_builder import validate_safe_select_sql
 from revenue_squad.agents.verifier import IndependentVerifierAgent
 from revenue_squad.cli import main as cli_main
 from revenue_squad.contract import load_contract
@@ -915,3 +917,90 @@ def test_cli_exit_codes(sample_files, tmp_path):
         ]
     )
     assert code_missing_parquet == 1
+
+
+def test_resume_month_change_invalidates_profile_and_final_report(tmp_path):
+    zones = _write_zones(
+        tmp_path / "zones.csv",
+        [{"LocationID": 100, "Borough": "Manhattan", "Zone": "Zone A"}],
+    )
+    parquet = _write_parquet(
+        tmp_path / "jan_2024.parquet",
+        "PULocationID INTEGER, payment_type INTEGER, total_amount DOUBLE, tpep_pickup_datetime TIMESTAMP",
+        [(100, 1, 15.0, "2024-01-12 08:30:00"), (100, 2, 25.0, "2024-01-13 09:45:00")],
+    )
+    db_path = tmp_path / "state.sqlite"
+    output_dir = tmp_path / "runs"
+
+    orchestrator = SquadOrchestrator(db_path=db_path, output_dir=output_dir, use_llm=False)
+    first = orchestrator.run("2024-01", str(parquet), str(zones), run_id="month-switch")
+    assert first["status"] == "ACCEPTED"
+    assert first["metrics"]["out_of_month_rows"] == 0
+
+    switched = orchestrator.run(
+        "2025-01",
+        str(parquet),
+        str(zones),
+        run_id="month-switch",
+        resume=True,
+    )
+    assert switched["status"] == "REFUSED"
+    assert "month_consistency" in switched["reason"]
+
+    trace = json.loads((output_dir / "month-switch" / "trace.json").read_text(encoding="utf-8"))
+    events = [entry["event"] for entry in trace]
+    assert "MONTH_CHANGED_RECOMPUTED" in events
+    assert "RESUMED_COMPLETED_RUN" not in events
+
+
+@pytest.mark.parametrize(
+    "blocked_sql",
+    [
+        "SELECT read_text('/etc/passwd') AS pickup_borough, pickup_zone, payment_type, SUM(total_amount) AS revenue_usd, COUNT(*) AS trip_count FROM reportable_trips GROUP BY 1, 2, 3",
+        "SELECT read_blob('/etc/passwd') AS pickup_borough, pickup_zone, payment_type, SUM(total_amount) AS revenue_usd, COUNT(*) AS trip_count FROM reportable_trips GROUP BY 1, 2, 3",
+        "SELECT * FROM parquet_scan('other.parquet') UNION ALL SELECT pickup_borough, pickup_zone, payment_type, SUM(total_amount), COUNT(*) FROM reportable_trips GROUP BY 1, 2, 3",
+        "SELECT glob('*') AS pickup_borough, pickup_zone, payment_type, SUM(total_amount) AS revenue_usd, COUNT(*) AS trip_count FROM reportable_trips GROUP BY 1, 2, 3",
+        "SELECT getenv('OPENAI_API_KEY') AS pickup_borough, pickup_zone, payment_type, SUM(total_amount) AS revenue_usd, COUNT(*) AS trip_count FROM reportable_trips GROUP BY 1, 2, 3",
+    ],
+)
+def test_validate_safe_select_sql_rejects_duckdb_file_and_env_functions(blocked_sql):
+    with pytest.raises(ValueError, match="Forbidden SQL keyword"):
+        validate_safe_select_sql(blocked_sql)
+
+
+def test_custom_payment_codes_honored_by_builder_and_verifier(tmp_path):
+    contract = load_contract()
+    custom_codes = dict(contract.get("payment_codes", {}))
+    custom_codes[9] = "Corp Voucher"
+    contract["payment_codes"] = custom_codes
+
+    custom_contract_path = tmp_path / "custom_contract.yaml"
+    custom_contract_path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    zones = _write_zones(
+        tmp_path / "zones.csv",
+        [{"LocationID": 100, "Borough": "Manhattan", "Zone": "Zone A"}],
+    )
+    parquet = _write_parquet(
+        tmp_path / "custom_pay.parquet",
+        "PULocationID INTEGER, payment_type INTEGER, total_amount DOUBLE",
+        [(100, 9, 42.0), (100, 1, 18.0)],
+    )
+
+    output_dir = tmp_path / "runs"
+    orchestrator = SquadOrchestrator(
+        contract_path=custom_contract_path,
+        db_path=tmp_path / "state.sqlite",
+        output_dir=output_dir,
+        use_llm=False,
+    )
+    result = orchestrator.run("2024-01", str(parquet), str(zones), run_id="custom-pay")
+    assert result["status"] == "ACCEPTED"
+    assert result["metrics"]["revenue_usd"] == 60.0
+
+    report = json.loads((output_dir / "custom-pay" / "report.json").read_text(encoding="utf-8"))
+    by_payment = {row["payment_type"]: row for row in report["rows"]}
+    assert "Corp Voucher" in by_payment
+    assert by_payment["Corp Voucher"]["revenue_usd"] == 42.0
+    assert by_payment["Corp Voucher"]["trip_count"] == 1
+

@@ -38,8 +38,8 @@ For a deeper engineering walkthrough, see [`docs/NOTE.md`](docs/NOTE.md) and [`d
 Requirements: **Python 3.11+**.
 
 ```bash
-git clone <your-repository-url>
-cd spyne-agent-squad
+git clone https://github.com/Varshithvhegde/verifiable-revenue-squad.git
+cd verifiable-revenue-squad
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"

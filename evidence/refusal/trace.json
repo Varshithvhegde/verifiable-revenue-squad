@@ -1,0 +1,54 @@
+[
+  {
+    "stage": "STARTED",
+    "event": "RUN_STARTED",
+    "payload": {
+      "month": "2025-01",
+      "source": "runs/tmp_refusal.parquet"
+    },
+    "timestamp": 1797568045.081769
+  },
+  {
+    "stage": "PROFILE",
+    "event": "PROFILE_COMPLETED",
+    "payload": {
+      "rows": 2,
+      "columns": 4
+    },
+    "timestamp": 1797568045.0831401
+  },
+  {
+    "stage": "DRIFT",
+    "event": "BREAKING",
+    "payload": {
+      "status": "BREAKING",
+      "mapping": {
+        "pickup_location_id": "PULocationID",
+        "payment_type": "payment_type"
+      },
+      "reasons": [
+        "Required field 'total_amount' not found. Allowed aliases: ['total_amount']"
+      ],
+      "schema_fingerprint": "f8204d7a351fc75c93b03e5d08975d68941fbb1dbed0c2b714b5d8ce325682b0",
+      "llm_used": false,
+      "tool_calls": []
+    },
+    "timestamp": 1797568045.0837069
+  },
+  {
+    "stage": "REFUSAL",
+    "event": "REPORT_REFUSED",
+    "payload": {
+      "reason": "Schema drift decision: BREAKING. Required field 'total_amount' not found. Allowed aliases: ['total_amount']",
+      "llm_usage": {
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "steps_used": 2
+      }
+    },
+    "timestamp": 1797568045.084137
+  }
+]

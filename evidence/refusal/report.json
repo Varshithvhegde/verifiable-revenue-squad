@@ -1,0 +1,82 @@
+{
+  "status": "REFUSED",
+  "run_id": "refusal",
+  "refusal_reason": "Schema drift decision: BREAKING. Required field 'total_amount' not found. Allowed aliases: ['total_amount']",
+  "profile": {
+    "row_count": 2,
+    "columns": [
+      {
+        "name": "tpep_pickup_datetime",
+        "logical_type": "TIMESTAMP",
+        "null_count": 0,
+        "null_pct": 0.0,
+        "distinct_count": 2,
+        "nonfinite_count": 0,
+        "min_value": null,
+        "max_value": null
+      },
+      {
+        "name": "PULocationID",
+        "logical_type": "INTEGER",
+        "null_count": 0,
+        "null_pct": 0.0,
+        "distinct_count": 2,
+        "nonfinite_count": 0,
+        "min_value": "132",
+        "max_value": "161"
+      },
+      {
+        "name": "payment_type",
+        "logical_type": "INTEGER",
+        "null_count": 0,
+        "null_pct": 0.0,
+        "distinct_count": 2,
+        "nonfinite_count": 0,
+        "min_value": "1",
+        "max_value": "2"
+      },
+      {
+        "name": "fare_amount",
+        "logical_type": "DECIMAL(4,2)",
+        "null_count": 0,
+        "null_pct": 0.0,
+        "distinct_count": 2,
+        "nonfinite_count": 0,
+        "min_value": "18.00",
+        "max_value": "22.50"
+      }
+    ],
+    "source_fingerprint": "e1ebea5e5fe9c617908741accbbe7038a254d6bb2e033dbcc9aa5cc47fb724d7",
+    "source_path": "runs/tmp_refusal.parquet",
+    "min_pickup_datetime": "2025-01-15T10:00:00",
+    "max_pickup_datetime": "2025-01-15T11:00:00",
+    "out_of_month_rows": 0,
+    "warnings": [
+      "Distinct counts are approximate (DuckDB APPROX_COUNT_DISTINCT)."
+    ]
+  },
+  "drift": {
+    "status": "BREAKING",
+    "mapping": {
+      "pickup_location_id": "PULocationID",
+      "payment_type": "payment_type"
+    },
+    "reasons": [
+      "Required field 'total_amount' not found. Allowed aliases: ['total_amount']"
+    ],
+    "schema_fingerprint": "f8204d7a351fc75c93b03e5d08975d68941fbb1dbed0c2b714b5d8ce325682b0",
+    "llm_used": false,
+    "tool_calls": []
+  },
+  "repair_attempts": 0,
+  "generated_at": "2026-12-18T04:27:25.083797+00:00",
+  "pipeline_fingerprint": "a6b75c0c1bbf41f19db5824e4e88c617fd273094806977f2c563adcaca8f8394",
+  "llm_usage": {
+    "llm_calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0,
+    "estimated_cost_usd": 0.0,
+    "steps_used": 2
+  }
+}
