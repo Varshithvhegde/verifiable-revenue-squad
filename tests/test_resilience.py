@@ -3,6 +3,10 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,8 +19,9 @@ from revenue_squad.agents.query_builder import validate_safe_select_sql
 from revenue_squad.agents.verifier import IndependentVerifierAgent
 from revenue_squad.cli import main as cli_main
 from revenue_squad.contract import load_contract
+from revenue_squad.dashboard import get_run_detail, list_all_runs, make_handler
 from revenue_squad.db import connect, load_parquet, load_zone_lookup
-from revenue_squad.llm import OpenAIJsonClient
+from revenue_squad.llm import BudgetTracker, OpenAIJsonClient
 from revenue_squad.models import BudgetConfig
 from revenue_squad.orchestrator import SquadOrchestrator
 from revenue_squad.persistence import RunStore
@@ -1003,4 +1008,204 @@ def test_custom_payment_codes_honored_by_builder_and_verifier(tmp_path):
     assert "Corp Voucher" in by_payment
     assert by_payment["Corp Voucher"]["revenue_usd"] == 42.0
     assert by_payment["Corp Voucher"]["trip_count"] == 1
+
+
+def test_gpt6_luna_default_model_and_pricing():
+    assert BudgetConfig().model == "gpt-6-luna"
+
+    in_tracker = BudgetTracker(model="gpt-6-luna", max_cost_usd=5.0)
+    in_tracker.record_usage({"prompt_tokens": 1_000_000, "completion_tokens": 0})
+    assert in_tracker.estimated_cost_usd == pytest.approx(0.10, abs=1e-8)
+
+    out_tracker = BudgetTracker(model="gpt-6-luna", max_cost_usd=5.0)
+    out_tracker.record_usage({"prompt_tokens": 0, "completion_tokens": 1_000_000})
+    assert out_tracker.estimated_cost_usd == pytest.approx(0.50, abs=1e-8)
+
+    combined = BudgetTracker(model="gpt-6-luna", max_cost_usd=5.0)
+    combined.record_usage({"prompt_tokens": 500_000, "completion_tokens": 200_000})
+    assert combined.estimated_cost_usd == pytest.approx(0.15, abs=1e-8)
+
+
+def _seed_evidence_bundle(evidence_dir: Path, run_id: str) -> None:
+    bundle_dir = evidence_dir / run_id
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    report = {
+        "status": "ACCEPTED",
+        "run_id": run_id,
+        "month": "2024-01",
+        "verification": {
+            "status": "ACCEPTED",
+            "checks": [],
+            "metrics": {"revenue_usd": 100.0, "source_rows": 5},
+        },
+        "rows": [
+            {
+                "pickup_borough": "Manhattan",
+                "pickup_zone": "Zone A",
+                "payment_type": "Credit card",
+                "revenue_usd": 100.0,
+                "trip_count": 5,
+            }
+        ],
+        "llm_usage": {
+            "llm_calls": 1,
+            "total_tokens": 200,
+            "estimated_cost_usd": 0.0001,
+            "steps_used": 4,
+        },
+    }
+    trace = [
+        {
+            "stage": "PUBLISH",
+            "event": "REPORT_ACCEPTED",
+            "payload": {"revenue_usd": 100.0},
+            "timestamp": "2024-01-15T12:00:00+00:00",
+        }
+    ]
+    (bundle_dir / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    (bundle_dir / "trace.json").write_text(json.dumps(trace), encoding="utf-8")
+
+
+def test_dashboard_list_and_detail_for_running_completed_and_evidence(sample_files, tmp_path):
+    parquet, zones = sample_files
+    db_path = tmp_path / "state.sqlite"
+    output_dir = tmp_path / "runs"
+    evidence_dir = tmp_path / "evidence"
+
+    orchestrator = SquadOrchestrator(db_path=db_path, output_dir=output_dir, use_llm=False)
+    completed = orchestrator.run("2024-01", str(parquet), str(zones), run_id="completed-live")
+    assert completed["status"] == "ACCEPTED"
+
+    store = RunStore(db_path)
+    try:
+        store.ensure_run("running-live", "2024-01")
+        store.save(
+            "running-live",
+            "profile",
+            {
+                "row_count": 42,
+                "columns": [],
+                "source_fingerprint": "fp-running",
+                "source_path": str(parquet),
+            },
+        )
+        store.set_stage("running-live", "PROFILED", source_fingerprint="fp-running")
+        store.event("running-live", "STARTED", "RUN_STARTED", {"month": "2024-01"})
+        store.event(
+            "running-live",
+            "PROFILE",
+            "PROFILE_COMPLETED",
+            {"rows": 42, "columns": 3},
+        )
+    finally:
+        store.close()
+
+    _seed_evidence_bundle(evidence_dir, "ev-sample")
+
+    runs = list_all_runs(db_path=db_path, output_dir=output_dir, evidence_dir=evidence_dir)
+    by_key = {(item["source"], item["id"]): item for item in runs}
+
+    assert by_key[("live", "running-live")]["status"] == "RUNNING"
+    assert by_key[("live", "running-live")]["current_stage"] == "PROFILED"
+    assert by_key[("live", "running-live")]["source_rows"] == 42
+
+    assert by_key[("live", "completed-live")]["status"] == "ACCEPTED"
+    assert by_key[("live", "completed-live")]["revenue_usd"] == 60.0
+
+    assert by_key[("evidence", "ev-sample")]["status"] == "ACCEPTED"
+    assert by_key[("evidence", "ev-sample")]["revenue_usd"] == 100.0
+
+    running_detail = get_run_detail(
+        "running-live",
+        source="live",
+        db_path=db_path,
+        output_dir=output_dir,
+        evidence_dir=evidence_dir,
+    )
+    assert running_detail is not None
+    assert running_detail["run"]["status"] == "RUNNING"
+    assert running_detail["report"]["profile"]["row_count"] == 42
+    assert len(running_detail["events"]) == 2
+
+    completed_detail = get_run_detail(
+        "completed-live",
+        source="live",
+        db_path=db_path,
+        output_dir=output_dir,
+        evidence_dir=evidence_dir,
+    )
+    assert completed_detail is not None
+    assert completed_detail["run"]["status"] == "ACCEPTED"
+    assert completed_detail["run"]["revenue_usd"] == 60.0
+    assert len(completed_detail["rows"]) > 0
+
+    evidence_detail = get_run_detail(
+        "ev-sample",
+        source="evidence",
+        db_path=db_path,
+        output_dir=output_dir,
+        evidence_dir=evidence_dir,
+    )
+    assert evidence_detail is not None
+    assert evidence_detail["run"]["source"] == "evidence"
+    assert evidence_detail["run"]["revenue_usd"] == 100.0
+    assert len(evidence_detail["trace"]) == 1
+
+
+def test_dashboard_http_server_routes(sample_files, tmp_path):
+    parquet, zones = sample_files
+    db_path = tmp_path / "state.sqlite"
+    output_dir = tmp_path / "runs"
+    evidence_dir = tmp_path / "evidence"
+
+    orchestrator = SquadOrchestrator(db_path=db_path, output_dir=output_dir, use_llm=False)
+    res = orchestrator.run("2024-01", str(parquet), str(zones), run_id="http-run")
+    assert res["status"] == "ACCEPTED"
+    _seed_evidence_bundle(evidence_dir, "ev-http")
+
+    handler = make_handler(db_path=db_path, output_dir=output_dir, evidence_dir=evidence_dir)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    try:
+        with urllib.request.urlopen(f"{base_url}/", timeout=5) as resp:
+            assert resp.status == 200
+            assert "text/html" in resp.headers.get("Content-Type", "")
+            html_body = resp.read().decode("utf-8")
+            assert "<!DOCTYPE html>" in html_body
+
+        with urllib.request.urlopen(f"{base_url}/api/health", timeout=5) as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode("utf-8")) == {"status": "ok"}
+
+        with urllib.request.urlopen(f"{base_url}/api/runs", timeout=5) as resp:
+            assert resp.status == 200
+            runs_payload = json.loads(resp.read().decode("utf-8"))
+            run_ids = {item["id"] for item in runs_payload}
+            assert {"http-run", "ev-http"}.issubset(run_ids)
+
+        with urllib.request.urlopen(f"{base_url}/api/run?id=http-run&source=live", timeout=5) as resp:
+            assert resp.status == 200
+            detail = json.loads(resp.read().decode("utf-8"))
+            assert detail["run"]["id"] == "http-run"
+            assert detail["report"]["status"] == "ACCEPTED"
+
+        with urllib.request.urlopen(f"{base_url}/api/run?id=ev-http&source=evidence", timeout=5) as resp:
+            assert resp.status == 200
+            ev_detail = json.loads(resp.read().decode("utf-8"))
+            assert ev_detail["run"]["source"] == "evidence"
+
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{base_url}/api/run?id=unknown-run-id&source=auto", timeout=5)
+        assert exc_info.value.code == 404
+        error_payload = json.loads(exc_info.value.read().decode("utf-8"))
+        assert "error" in error_payload
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 

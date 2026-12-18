@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class BudgetConfig(BaseModel):
     max_steps: int = 25
     max_cost_usd: float = 0.50
-    model: str = "gpt-4o-mini"
+    model: str = "gpt-6-luna"
 
 
 class LLMUsage(BaseModel):

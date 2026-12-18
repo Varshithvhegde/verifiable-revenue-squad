@@ -9,6 +9,7 @@ from .models import LLMUsage
 
 # Conservative USD pricing per 1M tokens: (input_per_1m, output_per_1m)
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gpt-6-luna": (0.10, 0.50),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
     "gpt-4.1-mini": (0.40, 1.60),
@@ -59,7 +60,7 @@ class BudgetTracker:
         self,
         max_steps: int = 25,
         max_cost_usd: float = 0.50,
-        model: str = "gpt-4o-mini",
+        model: str = "gpt-6-luna",
     ) -> None:
         self.max_steps = int(max_steps)
         self.max_cost_usd = float(max_cost_usd)
@@ -127,7 +128,7 @@ class OpenAIJsonClient:
     ) -> None:
         self.api_key = (os.getenv("OPENAI_API_KEY", "") if api_key is None else api_key).strip()
         resolved_model = (os.getenv("OPENAI_MODEL", "") if model is None else model).strip()
-        self.model = resolved_model or "gpt-4o-mini"
+        self.model = resolved_model or "gpt-6-luna"
         self.disabled = bool(disabled)
         self._client = client
 
@@ -169,6 +170,9 @@ class OpenAIJsonClient:
                 "messages": messages,
                 "response_format": {"type": "json_object"},
             }
+            if self.model.strip().lower().startswith(("gpt-6", "gpt-5")):
+                # gpt-5/gpt-6 models reject /v1/chat/completions tool calls unless reasoning_effort is 'none'.
+                request_kwargs["reasoning_effort"] = "none"
             if tools:
                 request_kwargs["tools"] = tools
                 request_kwargs["tool_choice"] = "auto"

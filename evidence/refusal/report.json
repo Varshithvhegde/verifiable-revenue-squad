@@ -1,7 +1,7 @@
 {
   "status": "REFUSED",
   "run_id": "refusal",
-  "refusal_reason": "Schema drift decision: BREAKING. Required field 'pickup_location_id' not found. Found 'pu_zone_id' but it's not a direct alias.; Required field 'payment_type' not found. Found 'pay_method' but it's not a direct alias.; Required field 'total_amount' not found. 'trip_distance' cannot be mapped to 'total_amount' due to incompatible semantics.",
+  "refusal_reason": "Schema drift decision: BREAKING. pu_zone_id is an integer column with integer taxi-zone-like values and plausibly maps to pickup_location_id.; pay_method is an integer column with payment-code-like values and plausibly maps to payment_type.; No column provides the authoritative gross trip charge total_amount; trip_distance is not a revenue amount and cannot substitute for it.",
   "profile": {
     "row_count": 2,
     "columns": [
@@ -59,13 +59,12 @@
     "status": "BREAKING",
     "mapping": {
       "pickup_location_id": "pu_zone_id",
-      "payment_type": "pay_method",
-      "total_amount": "trip_distance"
+      "payment_type": "pay_method"
     },
     "reasons": [
-      "Required field 'pickup_location_id' not found. Found 'pu_zone_id' but it's not a direct alias.",
-      "Required field 'payment_type' not found. Found 'pay_method' but it's not a direct alias.",
-      "Required field 'total_amount' not found. 'trip_distance' cannot be mapped to 'total_amount' due to incompatible semantics."
+      "pu_zone_id is an integer column with integer taxi-zone-like values and plausibly maps to pickup_location_id.",
+      "pay_method is an integer column with payment-code-like values and plausibly maps to payment_type.",
+      "No column provides the authoritative gross trip charge total_amount; trip_distance is not a revenue amount and cannot substitute for it."
     ],
     "schema_fingerprint": "849cd5b34d4fea31d7d1692a05683d6434501238b07356e9d60e4b5d1bfa9a8c",
     "llm_used": true,
@@ -159,14 +158,14 @@
     ]
   },
   "repair_attempts": 0,
-  "generated_at": "2026-12-18T04:29:52.685676+00:00",
+  "generated_at": "2026-12-18T04:36:22.243286+00:00",
   "pipeline_fingerprint": "61106874d73b087496b908320971a7ab8ae1868ea1db2a0d49571862602d4ce2",
   "llm_usage": {
     "llm_calls": 3,
-    "prompt_tokens": 3129,
-    "completion_tokens": 211,
-    "total_tokens": 3340,
-    "estimated_cost_usd": 0.00059595,
+    "prompt_tokens": 3399,
+    "completion_tokens": 189,
+    "total_tokens": 3588,
+    "estimated_cost_usd": 0.0004344,
     "steps_used": 5
   }
 }

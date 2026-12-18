@@ -6,7 +6,7 @@
       "month": "2025-03",
       "source": "runs/tmp_refusal.parquet"
     },
-    "timestamp": 1797568187.761865
+    "timestamp": 1797568577.668629
   },
   {
     "stage": "PROFILE",
@@ -15,7 +15,7 @@
       "rows": 2,
       "columns": 4
     },
-    "timestamp": 1797568187.763413
+    "timestamp": 1797568577.670142
   },
   {
     "stage": "DRIFT",
@@ -24,13 +24,12 @@
       "status": "BREAKING",
       "mapping": {
         "pickup_location_id": "pu_zone_id",
-        "payment_type": "pay_method",
-        "total_amount": "trip_distance"
+        "payment_type": "pay_method"
       },
       "reasons": [
-        "Required field 'pickup_location_id' not found. Found 'pu_zone_id' but it's not a direct alias.",
-        "Required field 'payment_type' not found. Found 'pay_method' but it's not a direct alias.",
-        "Required field 'total_amount' not found. 'trip_distance' cannot be mapped to 'total_amount' due to incompatible semantics."
+        "pu_zone_id is an integer column with integer taxi-zone-like values and plausibly maps to pickup_location_id.",
+        "pay_method is an integer column with payment-code-like values and plausibly maps to payment_type.",
+        "No column provides the authoritative gross trip charge total_amount; trip_distance is not a revenue amount and cannot substitute for it."
       ],
       "schema_fingerprint": "849cd5b34d4fea31d7d1692a05683d6434501238b07356e9d60e4b5d1bfa9a8c",
       "llm_used": true,
@@ -123,22 +122,22 @@
         }
       ]
     },
-    "timestamp": 1797568192.685389
+    "timestamp": 1797568582.243055
   },
   {
     "stage": "REFUSAL",
     "event": "REPORT_REFUSED",
     "payload": {
-      "reason": "Schema drift decision: BREAKING. Required field 'pickup_location_id' not found. Found 'pu_zone_id' but it's not a direct alias.; Required field 'payment_type' not found. Found 'pay_method' but it's not a direct alias.; Required field 'total_amount' not found. 'trip_distance' cannot be mapped to 'total_amount' due to incompatible semantics.",
+      "reason": "Schema drift decision: BREAKING. pu_zone_id is an integer column with integer taxi-zone-like values and plausibly maps to pickup_location_id.; pay_method is an integer column with payment-code-like values and plausibly maps to payment_type.; No column provides the authoritative gross trip charge total_amount; trip_distance is not a revenue amount and cannot substitute for it.",
       "llm_usage": {
         "llm_calls": 3,
-        "prompt_tokens": 3129,
-        "completion_tokens": 211,
-        "total_tokens": 3340,
-        "estimated_cost_usd": 0.00059595,
+        "prompt_tokens": 3399,
+        "completion_tokens": 189,
+        "total_tokens": 3588,
+        "estimated_cost_usd": 0.0004344,
         "steps_used": 5
       }
     },
-    "timestamp": 1797568192.686126
+    "timestamp": 1797568582.243757
   }
 ]

@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+from .dashboard import serve_dashboard
 from .download import download_month, download_zone_lookup
 from .models import BudgetConfig
 from .orchestrator import SquadOrchestrator
@@ -34,7 +35,7 @@ def _load_dotenv(path: str | Path = ".env") -> None:
 
 def main(argv=None):
     _load_dotenv()
-    default_model = os.getenv("OPENAI_MODEL") or "gpt-4o-mini"
+    default_model = os.getenv("OPENAI_MODEL") or "gpt-6-luna"
     default_max_steps = int(os.getenv("MAX_STEPS") or 25)
     default_max_cost_usd = float(os.getenv("MAX_COST_USD") or 0.50)
 
@@ -75,6 +76,19 @@ def main(argv=None):
         "--force-download",
         action="store_true",
         help="Re-download Parquet/zone-lookup files even if already cached locally",
+    )
+
+    dash = sub.add_parser("dashboard", help="Launch live local observability dashboard")
+    dash.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    dash.add_argument("--port", type=int, default=8501, help="Bind port (default: 8501)")
+    dash.add_argument("--db", default="runs/state.sqlite", help="SQLite run journal path")
+    dash.add_argument("--output-dir", default="runs", help="Local runs directory")
+    dash.add_argument("--evidence-dir", default="evidence", help="Committed evidence directory")
+    dash.add_argument(
+        "--open",
+        action="store_true",
+        dest="open_browser",
+        help="Open the dashboard in the default browser",
     )
 
     args = parser.parse_args(argv)
@@ -118,6 +132,16 @@ def main(argv=None):
             )
             print(json.dumps(result, indent=2, default=str))
             return 0 if result["status"] == "ACCEPTED" else 2
+        if args.command == "dashboard":
+            serve_dashboard(
+                host=args.host,
+                port=args.port,
+                db_path=args.db,
+                output_dir=args.output_dir,
+                evidence_dir=args.evidence_dir,
+                open_browser=args.open_browser,
+            )
+            return 0
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

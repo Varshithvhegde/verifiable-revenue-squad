@@ -483,18 +483,18 @@
         "tool": "isolated_llm_audit_summary",
         "hard_status": "ACCEPTED",
         "llm_verdict": "ACCEPTED",
-        "audit_summary": "All verification checks passed successfully, demonstrating adherence to policies and accurate data handling. The financial metrics align with expected findings, confirming the integrity of the revenue reporting."
+        "audit_summary": "Finance sign-off: the grouped output reconciles to the raw source row count and revenue, and all hard verification checks passed. Negative, zero, and out-of-month records were retained and reported under the contract policy; no null or non-finite revenue rows were observed."
       }
     ],
-    "audit_summary": "All verification checks passed successfully, demonstrating adherence to policies and accurate data handling. The financial metrics align with expected findings, confirming the integrity of the revenue reporting."
+    "audit_summary": "Finance sign-off: the grouped output reconciles to the raw source row count and revenue, and all hard verification checks passed. Negative, zero, and out-of-month records were retained and reported under the contract policy; no null or non-finite revenue rows were observed."
   },
   "llm_usage": {
-    "llm_calls": 3,
-    "prompt_tokens": 2149,
-    "completion_tokens": 271,
-    "total_tokens": 2420,
-    "estimated_cost_usd": 0.00048495,
-    "steps_used": 7
+    "llm_calls": 4,
+    "prompt_tokens": 2872,
+    "completion_tokens": 287,
+    "total_tokens": 3159,
+    "estimated_cost_usd": 0.0004307,
+    "steps_used": 8
   },
   "repair_attempts": 0,
   "rows": [
@@ -8213,5 +8213,5 @@
       "trip_count": 199
     }
   ],
-  "generated_at": "2026-12-18T04:29:16.013202+00:00"
+  "generated_at": "2026-12-18T04:35:53.975635+00:00"
 }

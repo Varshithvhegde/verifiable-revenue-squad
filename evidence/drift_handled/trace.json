@@ -6,7 +6,7 @@
       "month": "2025-02",
       "source": "runs/tmp_unseen_drift.parquet"
     },
-    "timestamp": 1797568169.4485152
+    "timestamp": 1797568567.1436381
   },
   {
     "stage": "PROFILE",
@@ -15,7 +15,7 @@
       "rows": 6,
       "columns": 5
     },
-    "timestamp": 1797568169.4504662
+    "timestamp": 1797568567.145337
   },
   {
     "stage": "DRIFT",
@@ -28,6 +28,10 @@
         "total_amount": "trip_total_usd"
       },
       "reasons": [
+        "pu_zone_id is INTEGER with observed integer taxi-zone-like IDs; it uniquely matches pickup_location_id semantics.",
+        "pay_method is INTEGER with observed payment-code values; it uniquely matches payment_type semantics.",
+        "trip_total_usd is DECIMAL with numeric USD gross-charge values; it uniquely matches total_amount semantics.",
+        "All required fields map to distinct columns. The missing pickup value and negative total do not change the columns' semantic compatibility.",
         "Non-breaking additive schema drift detected; unrecognized columns are not used: ['unexpected_note']"
       ],
       "schema_fingerprint": "041413b08075a2ef221aa3233e391bde51f9b864ac57d956a4051666f482cd62",
@@ -131,10 +135,33 @@
               "[UNTRUSTED_DATA] -5.00"
             ]
           }
+        },
+        {
+          "turn": 2,
+          "tool": "inspect_column_stats",
+          "arguments": {
+            "column_name": "unexpected_note"
+          },
+          "result": {
+            "column_name": "unexpected_note",
+            "physical_type": "VARCHAR",
+            "null_pct": 0.0,
+            "distinct_count": 6,
+            "min_value": null,
+            "max_value": null,
+            "nonfinite_count": 0,
+            "sample_values": [
+              "[UNTRUSTED_DATA] flex_jfk",
+              "[UNTRUSTED_DATA] cc_midtown",
+              "[UNTRUSTED_DATA] cash_ues",
+              "[UNTRUSTED_DATA] null_pickup_flex",
+              "[UNTRUSTED_DATA] refund"
+            ]
+          }
         }
       ]
     },
-    "timestamp": 1797568174.629728
+    "timestamp": 1797568571.731703
   },
   {
     "stage": "QUERY",
@@ -170,7 +197,7 @@
           }
         },
         {
-          "turn": 1,
+          "turn": 2,
           "tool": "dry_run_select",
           "arguments": {
             "sql": "SELECT pickup_borough, pickup_zone, payment_type,\n       ROUND(SUM(total_amount), 2) AS revenue_usd, COUNT(*) AS trip_count\nFROM reportable_trips\nGROUP BY pickup_borough, pickup_zone, payment_type\nORDER BY pickup_borough, pickup_zone, payment_type"
@@ -233,7 +260,7 @@
         }
       ]
     },
-    "timestamp": 1797568178.800907
+    "timestamp": 1797568575.844692
   },
   {
     "stage": "QUERY",
@@ -242,7 +269,7 @@
       "attempt": 0,
       "sql": "SELECT pickup_borough, pickup_zone, payment_type,\n       ROUND(SUM(total_amount), 2) AS revenue_usd, COUNT(*) AS trip_count\nFROM reportable_trips\nGROUP BY pickup_borough, pickup_zone, payment_type\nORDER BY pickup_borough, pickup_zone, payment_type"
     },
-    "timestamp": 1797568178.801772
+    "timestamp": 1797568575.8456378
   },
   {
     "stage": "QUERY",
@@ -250,7 +277,7 @@
     "payload": {
       "groups": 6
     },
-    "timestamp": 1797568178.8082528
+    "timestamp": 1797568575.8500412
   },
   {
     "stage": "VERIFY",
@@ -393,12 +420,12 @@
           "tool": "isolated_llm_audit_summary",
           "hard_status": "ACCEPTED",
           "llm_verdict": "ACCEPTED",
-          "audit_summary": "All hard verification checks have been successfully passed, confirming the integrity and accuracy of the financial records. The contract's policies and metrics align properly with the expected standards."
+          "audit_summary": "The February 2025 output passes all hard verification checks, with 6 source trips and 6 output groups reconciling to total revenue of $100.50. One negative and one zero charge were retained and reported under the contract policy; no null or non-finite revenue or out-of-month rows were observed."
         }
       ],
-      "audit_summary": "All hard verification checks have been successfully passed, confirming the integrity and accuracy of the financial records. The contract's policies and metrics align properly with the expected standards."
+      "audit_summary": "The February 2025 output passes all hard verification checks, with 6 source trips and 6 output groups reconciling to total revenue of $100.50. One negative and one zero charge were retained and reported under the contract policy; no null or non-finite revenue or out-of-month rows were observed."
     },
-    "timestamp": 1797568180.244372
+    "timestamp": 1797568577.354512
   },
   {
     "stage": "PUBLISH",
@@ -407,14 +434,14 @@
       "groups": 6,
       "revenue_usd": 100.5,
       "llm_usage": {
-        "llm_calls": 6,
-        "prompt_tokens": 5202,
-        "completion_tokens": 413,
-        "total_tokens": 5615,
-        "estimated_cost_usd": 0.0010281,
-        "steps_used": 10
+        "llm_calls": 7,
+        "prompt_tokens": 6322,
+        "completion_tokens": 524,
+        "total_tokens": 6846,
+        "estimated_cost_usd": 0.0008942,
+        "steps_used": 11
       }
     },
-    "timestamp": 1797568180.245269
+    "timestamp": 1797568577.355361
   }
 ]

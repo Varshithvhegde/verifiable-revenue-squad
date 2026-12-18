@@ -43,7 +43,7 @@ Decomposing the pipeline into four bounded agents separates **observation**, **d
 
 **Verification independence:** `IndependentVerifierAgent` receives only `(raw_trips, zone_lookup, contract, schema_mapping, output_rows)`. It verifies: (1) independent field resolution matches `schema_mapping`, (2) zero null `total_amount` and zero failed `TRY_CAST` coercions, (3) unique `(pickup_borough, pickup_zone, payment_type)` keys, (4) group-by-group revenue and count reconciliation, (5) global `SUM(total_amount)` within `max(0.01, |total| * 1e-9)`, (6) row-count equality, and (7) finite revenues. Failed checks cannot be waived by the builder.
 
-**Bounded execution:** The orchestrator enforces hard ceilings on `max_repairs` (default `2`), `max_steps` (default `25` agent/tool steps), and `max_cost_usd` (default `$0.50` LLM spend), terminating loops cleanly in refusal if exhausted.
+**Bounded execution:** The orchestrator enforces hard ceilings on `max_repairs` (default `2`), `max_steps` (default `25` agent/tool steps), and `max_cost_usd` (default `$0.50` LLM spend, default model `gpt-6-luna`), terminating loops cleanly in refusal if exhausted.
 
 **Durable state (`runs/state.sqlite`):** Uses SQLite `WAL` mode (`synchronous=FULL`) for run metadata, atomic JSON artifacts, and append-only events. On `--resume`, cached `profile` is reused only if Parquet SHA-256 matches; cached `query_output` is reused only if combined `sha256(source + zone_lookup + contract)` matches; verification always re-runs before publishing.
 

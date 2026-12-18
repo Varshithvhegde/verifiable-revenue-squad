@@ -51,7 +51,7 @@ Copy `.env.example` to `.env` (automatically loaded by the CLI):
 
 ```env
 OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-4o-mini
+OPENAI_MODEL=gpt-6-luna
 MAX_COST_USD=0.50
 MAX_STEPS=25
 ```
@@ -102,7 +102,7 @@ See [`revenue_squad/contracts/revenue_contract.yaml`](revenue_squad/contracts/re
 ```text
 revenue-squad run --month YYYY-MM [--parquet PATH] [--zone-lookup PATH]
                   [--contract PATH] [--run-id ID] [--resume]
-                  [--max-repairs 0|1|2] [--no-llm] [--model MODEL]
+                  [--max-repairs 0|1|2] [--no-llm] [--model gpt-6-luna]
                   [--max-steps 25] [--max-cost-usd 0.50] [--force-download]
                   [--data-dir data] [--output-dir runs] [--db runs/state.sqlite]
 ```
@@ -119,6 +119,22 @@ revenue-squad run --month YYYY-MM [--parquet PATH] [--zone-lookup PATH]
 - `revenue_by_zone_payment.csv`: grouped revenue table (written only on `ACCEPTED`; removed on `REFUSED`).
 - `trace.json`: ordered append-only stage events from `runs/state.sqlite`.
 - `runs/state.sqlite`: durable SQLite WAL journal and cached node artifacts.
+
+## Live Observability Dashboard (Optional)
+
+While the primary pipeline entrypoint remains `revenue-squad run ...`, you can launch a zero-dependency local web UI to inspect live and completed runs in real time from `runs/state.sqlite`, `runs/`, and `evidence/`:
+
+```bash
+revenue-squad dashboard --port 8501 --open
+```
+
+```text
+revenue-squad dashboard [--host 127.0.0.1] [--port 8501]
+                        [--db runs/state.sqlite] [--output-dir runs]
+                        [--evidence-dir evidence] [--open]
+```
+
+It auto-refreshes every 2 seconds with an interactive 5-stage pipeline flow, schema/drift tool calls, the 12 independent verifier checks + audit summary, live execution trace events, and searchable grouped revenue tables.
 
 ## Tests & Demo Scenarios
 

@@ -493,18 +493,18 @@
         "tool": "isolated_llm_audit_summary",
         "hard_status": "ACCEPTED",
         "llm_verdict": "ACCEPTED",
-        "audit_summary": "All hard verification checks have passed with no discrepancies found. The revenue and trip counts reconcile perfectly with the independent source data."
+        "audit_summary": "Finance sign-off: the January 2025 output passed all hard verification checks and reconciles 3,475,226 source trips to $89,005,026.80 in gross passenger trip charges. Negative and zero amounts were retained and reported per contract; 22 out-of-month rows were within the 5% tolerance, with no null or non-finite revenue rows."
       }
     ],
-    "audit_summary": "All hard verification checks have passed with no discrepancies found. The revenue and trip counts reconcile perfectly with the independent source data."
+    "audit_summary": "Finance sign-off: the January 2025 output passed all hard verification checks and reconciles 3,475,226 source trips to $89,005,026.80 in gross passenger trip charges. Negative and zero amounts were retained and reported per contract; 22 out-of-month rows were within the 5% tolerance, with no null or non-finite revenue rows."
   },
   "llm_usage": {
-    "llm_calls": 3,
-    "prompt_tokens": 2153,
-    "completion_tokens": 295,
-    "total_tokens": 2448,
-    "estimated_cost_usd": 0.00049995,
-    "steps_used": 7
+    "llm_calls": 4,
+    "prompt_tokens": 2876,
+    "completion_tokens": 313,
+    "total_tokens": 3189,
+    "estimated_cost_usd": 0.0004441,
+    "steps_used": 8
   },
   "repair_attempts": 0,
   "rows": [
@@ -8559,5 +8559,5 @@
       "trip_count": 138
     }
   ],
-  "generated_at": "2026-12-18T04:29:22.722951+00:00"
+  "generated_at": "2026-12-18T04:36:01.552562+00:00"
 }
