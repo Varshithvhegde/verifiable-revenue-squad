@@ -283,7 +283,7 @@ class QueryBuilderAgent:
                         {"name": str(row[0]), "type": str(row[1])} for row in cols
                     ],
                 }
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 return {"error": str(exc)}
 
         def dry_run_select(sql: str) -> dict[str, Any]:
@@ -301,7 +301,7 @@ class QueryBuilderAgent:
                     "sample_rows": rows,
                     "preview_count": len(rows),
                 }
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 return {"valid": False, "error": str(exc)}
 
         handlers = {

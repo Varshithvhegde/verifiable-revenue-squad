@@ -1,6 +1,9 @@
 from __future__ import annotations
+
 from typing import Any, Literal
+
 from pydantic import BaseModel, Field
+
 
 class BudgetConfig(BaseModel):
     max_steps: int = 25

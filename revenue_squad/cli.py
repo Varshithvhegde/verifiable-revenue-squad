@@ -89,7 +89,7 @@ def main(argv=None):
             if zone is None:
                 try:
                     zone = download_zone_lookup(args.data_dir, force=args.force_download)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     print(f"WARNING: Could not download taxi zone lookup: {exc}", file=sys.stderr)
             if not parquet.exists():
                 raise FileNotFoundError(parquet)
@@ -118,7 +118,7 @@ def main(argv=None):
             )
             print(json.dumps(result, indent=2, default=str))
             return 0 if result["status"] == "ACCEPTED" else 2
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

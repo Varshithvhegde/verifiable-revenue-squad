@@ -232,7 +232,7 @@ class OpenAIJsonClient:
                     else:
                         try:
                             result = handler(**parsed_args)
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001
                             result = {"error": f"Tool execution failed: {exc}"}
 
                 logged_tool_calls.append(

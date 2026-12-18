@@ -1,7 +1,8 @@
 from __future__ import annotations
+
+import shutil
 from pathlib import Path
 from urllib.request import Request, urlopen
-import shutil
 
 TLC_BASE = "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{month}.parquet"
 ZONE_URL = "https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv"

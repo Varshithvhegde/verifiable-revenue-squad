@@ -158,7 +158,7 @@ class SquadOrchestrator:
                 store.event(
                     run_id,
                     "DRIFT",
-                    "RESUMED_ARTIFACT",
+                    "RESUMED_DRIFT_ARTIFACT",
                     {"schema_fingerprint": drift.schema_fingerprint},
                 )
             else:
@@ -306,7 +306,7 @@ class SquadOrchestrator:
                     )
                 except BudgetExceededError:
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     store.event(run_id, "QUERY", "EXECUTION_ERROR", {"attempt": attempt, "error": str(exc)})
                     verification = None
                     if attempt >= max_repairs:

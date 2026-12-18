@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 from pathlib import Path
+
 import yaml
 
 DEFAULT_CONTRACT = Path(__file__).resolve().parent / "contracts" / "revenue_contract.yaml"

@@ -114,7 +114,7 @@ class IndependentVerifierAgent:
                 f"Verifier independently resolved 0 candidates for {canonical}; expected exactly one"
             )
 
-        if len(set(col.lower() for col in mapping.values())) != len(mapping):
+        if len({col.lower() for col in mapping.values()}) != len(mapping):
             errors.append("Verifier mapping assigns multiple required fields to the same source column")
 
         return mapping, errors
@@ -366,7 +366,7 @@ class IndependentVerifierAgent:
                     tool_calls.extend(llm_calls)
                 except BudgetExceededError:
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     tool_calls.append({"tool": "isolated_llm_audit_summary", "error": str(exc)})
             return VerificationResult(
                 status="REJECTED",
@@ -588,7 +588,7 @@ class IndependentVerifierAgent:
                 tool_calls.extend(llm_calls)
             except BudgetExceededError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 tool_calls.append({"tool": "isolated_llm_audit_summary", "error": str(exc)})
 
         # Invariant: LLM output can never flip REJECTED to ACCEPTED.

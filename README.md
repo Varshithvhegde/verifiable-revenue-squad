@@ -1,60 +1,74 @@
-# Verifiable Revenue Squad — Verifiable Revenue Analytics
+# Verifiable Revenue Squad (`verifiable-revenue-squad`)
 
-A deterministic-first, multi-agent-style system for producing monthly NYC Yellow Taxi revenue summaries by pickup zone and payment type. It profiles real Parquet data, detects schema drift, applies an explicit revenue contract, executes SQL in DuckDB, independently verifies results, persists evidence, and refuses unsafe outputs.
+A verifiable, bounded multi-agent analytics pipeline for producing monthly NYC Yellow Taxi revenue summaries by pickup zone and payment type. It streams TLC Parquet data through DuckDB, profiles data quality, detects and classifies schema drift, enforces an explicit YAML revenue contract, executes read-only SQL with a bounded repair loop, independently verifies every aggregate, persists durable WAL state in SQLite, and refuses unsafe outputs.
 
-> **Important design choice:** the assignment allows any framework or none. This implementation uses four bounded Python agents and a deterministic orchestrator rather than placing an LLM in the financial calculation path. Agent boundaries are explicit and each agent uses source-derived data/tools. This avoids hallucinated arithmetic and makes verification reproducible. If you choose to add an LLM for ambiguous drift explanations, its output must remain advisory and must never authorize a mapping or acceptance.
+> **Design philosophy:** Deterministic financial arithmetic and independent verification come first. LLM reasoning is bounded to unseen schema drift analysis, optional SQL synthesis (gated by strict read-only SQL validation), and concise audit summaries—never altering revenue semantics or overriding failed verification checks. Run with `--no-llm` (or without `OPENAI_API_KEY`) for a 100% deterministic offline/CI mode.
 
-## What is implemented
-
-- **Profiler:** schema, types, row counts, null percentages, distinct counts, numeric ranges and source fingerprint.
-- **Drift analyst:** allow-listed canonical mappings; compatible / ambiguous / breaking decisions.
-- **Query builder:** canonical views and reviewed SQL aggregation using DuckDB.
-- **Independent verifier:** independent source reconstruction, group-by-group revenue and count reconciliation, global SUM, row-count reconciliation, finite values and unique group keys.
-- **Repair/refusal:** bounded retries (0–2); persistent verification failure results in refusal. The repair action rebuilds canonical views and reruns the reviewed SQL without changing the business contract.
-- **Durability:** SQLite run journal, JSON artifacts and event trace; safe profile reuse by source fingerprint and query-output reuse only when source, zone-lookup and contract fingerprints match.
-- **Security:** untrusted data boundary, quoted identifiers, no execution of generated code, prompt-like string regression test.
-- **Outputs:** JSON report, CSV revenue table and JSON trace.
-
-## Architecture
+## Architecture & Agent Responsibilities
 
 ```mermaid
 flowchart TD
-  A[CLI: month + Parquet + contract] --> B[Run controller / durable SQLite journal]
-  B --> C[Profiler agent: DuckDB profile]
-  C --> D[Drift analyst: contract comparison]
-  D --> E{Compatible?}
-  E -->|No| R[Refuse + trace]
-  E -->|Yes| F[Canonical schema adapter]
-  F --> G[Query builder: reviewed SQL]
-  G --> H[DuckDB aggregation]
-  H --> I[Independent verifier: separate SQL invariants]
-  I --> J{Accepted?}
-  J -->|Yes| K[Publish JSON + CSV + trace]
-  J -->|No, attempts left| L[Bounded repair feedback]
-  L --> G
-  J -->|No attempts left| R
+  A[CLI: revenue-squad run] --> B[Orchestrator + BudgetTracker + SQLite WAL]
+  B --> C[ProfilerAgent: single-pass DuckDB scan]
+  C --> D[DriftAnalystAgent: allow-list + bounded LLM tools]
+  D --> E{COMPATIBLE or ADAPTED?}
+  E -->|No: AMBIGUOUS / BREAKING| R[Refuse: exit 2 + trace]
+  E -->|Yes| F[QueryBuilderAgent: canonical views + safe SQL]
+  F --> G[DuckDB aggregation]
+  G --> H[IndependentVerifierAgent: isolated raw_trips audit]
+  H --> I{ACCEPTED?}
+  I -->|Yes| K[Publish report.json + CSV + trace.json]
+  I -->|No, repairs & budget left| L[Bounded repair from verifier feedback]
+  L --> F
+  I -->|No| R
 ```
 
-## Quick start
+1. **`ProfilerAgent`**: Performs a single-pass scan over the streaming DuckDB `VIEW raw_trips` (`read_parquet`) to compute SHA-256 source fingerprints, row count, null rates, approximate distinct counts, numeric min/max, `NaN`/`Inf` counts (`nonfinite_count`), pickup date bounds, and `out_of_month_rows`.
+2. **`DriftAnalystAgent`**: Compares observed columns against [`revenue_squad/contracts/revenue_contract.yaml`](revenue_squad/contracts/revenue_contract.yaml). Standard allow-listed schemas resolve deterministically as `COMPATIBLE` with zero LLM tokens. Unseen drift can invoke a bounded OpenAI tool loop (`describe_raw_trips`, `inspect_column_stats` with `[UNTRUSTED_DATA]` sanitization) + deterministic type/sanity guards to emit `ADAPTED`, while refusing `AMBIGUOUS` or `BREAKING` drift.
+3. **`QueryBuilderAgent`**: Materializes canonical DuckDB views (`canonical_trips` → `normalized_trips` → `reportable_trips`), validates queries with `validate_safe_select_sql` (single `SELECT`/`WITH`, no DDL/DML/IO, quoted identifiers), and supports a bounded repair loop driven by structured verifier feedback.
+4. **`IndependentVerifierAgent`**: Strictly isolated from builder SQL, prompts, and reasoning. It independently resolves contract fields from `raw_trips`, recomputes all groups and totals, runs `raw_source_reconciliation` directly against `raw_trips` (without joins), checks `month_consistency` (>5% out-of-month fails), and enforces finite/non-null revenue. An optional isolated LLM `audit_summary` cannot flip `REJECTED` to `ACCEPTED`.
+5. **Durability & Bounded Execution**: `runs/state.sqlite` (SQLite `WAL` mode, `synchronous=FULL`) checkpoints run state, JSON artifacts, and append-only events. `--resume` safely reuses cached `profile`, `drift`, `query_output`, or `final_report` only when the relevant SHA-256 fingerprints match. Execution is capped by `--max-repairs`, `--max-steps`, and `--max-cost-usd`.
 
-Requirements: Python 3.11+.
+For a deeper engineering walkthrough, see [`docs/NOTE.md`](docs/NOTE.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+---
+
+## 10-Minute Quickstart
+
+Requirements: **Python 3.11+**.
 
 ```bash
 git clone <your-repository-url>
-cd verifiable-revenue-squad
+cd spyne-agent-squad
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
-Run using automatic downloads from NYC TLC: 
+### Environment & OpenAI Setup (Optional)
+
+Copy `.env.example` to `.env` (automatically loaded by the CLI):
+
+```env
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4o-mini
+MAX_COST_USD=0.50
+MAX_STEPS=25
+```
+
+- **With `OPENAI_API_KEY`:** Enables bounded LLM assistance for unseen drift, SQL synthesis/repair, and audit summaries within `MAX_STEPS` and `MAX_COST_USD`.
+- **Offline / CI deterministic mode (`--no-llm`):** Leave `OPENAI_API_KEY` empty or pass `--no-llm` to run purely deterministically with zero API calls.
+
+### Run the Pipeline
+
+Auto-download NYC TLC Parquet and taxi zone lookup:
 
 ```bash
-revenue-squad run --month 2024-01 --run-id clean-2024-01
+revenue-squad run --month 2024-01 --run-id clean-2024-01 --no-llm
 revenue-squad run --month 2025-01 --run-id clean-2025-01
 ```
 
-Or provide local files:
+Or pass local files:
 
 ```bash
 revenue-squad run \
@@ -64,59 +78,59 @@ revenue-squad run \
   --run-id clean-2024-01
 ```
 
-NYC TLC monthly Parquet URL pattern: `https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_YYYY-MM.parquet`. The official taxi zone lookup is downloaded from `https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv`. Large month files can take time and disk space.
+TLC source URLs:
+- Monthly Parquet: `https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_YYYY-MM.parquet`
+- Zone lookup: `https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv`
 
-## Revenue definition
+---
 
-**Gross passenger trip charges = `SUM(total_amount)` in USD.** The TLC `total_amount` source field is treated as authoritative. The implementation does not sum fare components again, since doing so could double-count. Tips, surcharges and other components are included or excluded exactly as encoded in the source `total_amount`. This is a trip-charge metric, not a claim about net recognized accounting revenue.
+## Revenue Definition
 
-- Null `total_amount`: refuse.
-- Null pickup zone / payment type: retain in explicit unknown buckets.
-- Negative and zero amounts: retain and report counts.
-- Unknown payment codes: retain as their source value (or `Unknown` for missing).
-- Missing zone lookup: fall back to location IDs with a clear label; provide the official lookup for named pickup zones.
+**Gross passenger trip charges = `SUM(total_amount)` in USD**, grouped by `(pickup_borough, pickup_zone, payment_type)`. The TLC `total_amount` column is authoritative; fare components are never re-summed to avoid double-counting. This measures gross trip charges, not net recognized accounting revenue.
+
+- **Null or `NaN`/`Inf` `total_amount`:** Refuse (`REFUSED`).
+- **Negative and zero amounts:** Retained in `SUM(total_amount)` and reported in `verification.metrics` (`negative_rows`, `zero_rows`).
+- **Payment type codes:** `0` → `Flex Fare trip`, `1` → `Credit card`, `2` → `Cash`, `3` → `No charge`, `4` → `Dispute`, `5` → `Unknown`, `6` → `Voided trip`, missing/blank → `Unknown`, other non-empty codes retained as-is.
+- **Pickup zone & optional lookup:** Null pickup IDs map to explicit unknown buckets (`UNKNOWN` / `Unknown zone`). Without `taxi_zone_lookup.csv`, results fall back to raw location IDs labeled `Zone lookup unavailable`.
 
 See [`revenue_squad/contracts/revenue_contract.yaml`](revenue_squad/contracts/revenue_contract.yaml).
 
-## CLI options
+---
+
+## CLI Reference & Exit Codes
 
 ```text
 revenue-squad run --month YYYY-MM [--parquet PATH] [--zone-lookup PATH]
-                [--contract PATH] [--run-id ID] [--resume]
-                [--max-repairs 0|1|2] [--data-dir data]
-                [--output-dir runs] [--db runs/state.sqlite]
+                  [--contract PATH] [--run-id ID] [--resume]
+                  [--max-repairs 0|1|2] [--no-llm] [--model MODEL]
+                  [--max-steps 25] [--max-cost-usd 0.50] [--force-download]
+                  [--data-dir data] [--output-dir runs] [--db runs/state.sqlite]
 ```
 
-A run returns exit code 0 when accepted, 2 when the system refuses, and 1 for an execution/configuration error.
+| Exit Code | Meaning |
+| :--- | :--- |
+| **`0`** | `ACCEPTED` — all contract, drift, and independent verification checks passed. |
+| **`1`** | Execution or configuration error (bad arguments, missing file, I/O failure). |
+| **`2`** | `REFUSED` — breaking/ambiguous drift, unsafe coercion, null/non-finite revenue, verification failure, or step/cost budget exceeded. |
 
-## Outputs
+## Outputs (`runs/<run-id>/`)
 
-Each run is written to `runs/<run-id>/`:
+- `report.json`: contract metadata, SHA-256 fingerprints, schema mapping, drift decision, verifier checks, LLM usage, and grouped rows (or refusal reason).
+- `revenue_by_zone_payment.csv`: grouped revenue table (written only on `ACCEPTED`; removed on `REFUSED`).
+- `trace.json`: ordered append-only stage events from `runs/state.sqlite`.
+- `runs/state.sqlite`: durable SQLite WAL journal and cached node artifacts.
 
-- `report.json`: contract, source/schema fingerprints, mapping, verifier checks and grouped output (or refusal).
-- `revenue_by_zone_payment.csv`: accepted result only.
-- `trace.json`: ordered stage events and evidence.
-- `runs/state.sqlite`: durable run journal and artifacts.
-
-## Tests
+## Tests & Demo Scenarios
 
 ```bash
-pip install -e ".[dev]"
-pytest
+pytest -v
 ```
 
-Tests cover a clean reconciliation, refusal on missing required revenue field, and prompt-like data isolation.
+See [`docs/DEMO_RUNBOOK.md`](docs/DEMO_RUNBOOK.md) for the step-by-step walkthrough covering clean 2024/2025 runs, drift handling, refusal, prompt-like data isolation, and `--resume`. Do not commit large raw Parquet files or `.env` secrets.
 
-## Submission evidence checklist
+## Honest Limitations
 
-1. Run one actual 2024 month and one actual 2025 month and include their accepted reports/traces.
-2. Add a synthetic non-breaking drift fixture (e.g. allow-listed alias) and show it accepted.
-3. Add a breaking-drift fixture and show refusal.
-4. Include the prompt-like data test result.
-5. Demonstrate resume with unchanged source fingerprint.
-
-Do not commit large raw Parquet files or secrets.
-
-## Honest limitations
-
-This repo is a strong local take-home baseline, not a production accounting system. It validates schema and arithmetic invariants, but cannot prove the upstream source's business semantics. The 2024 and 2025 real-data runs must still be executed in your environment before you submit their outputs.
+- Validates schema, contract invariants, and arithmetic reconciliation—not upstream TLC taximeter accuracy or duplicate ingestion.
+- Without `taxi_zone_lookup.csv`, output degrades to numeric pickup IDs (`Zone lookup unavailable`).
+- `ProfilerAgent` uses `APPROX_COUNT_DISTINCT` for single-pass speed; exact group counts come from aggregation and verification.
+- Single-node in-memory/streaming DuckDB + local SQLite targets monthly batch runs, not multi-tenant orchestration.
