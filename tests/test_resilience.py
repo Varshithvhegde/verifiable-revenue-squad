@@ -1181,6 +1181,15 @@ def test_dashboard_http_server_routes(sample_files, tmp_path):
             assert "text/html" in resp.headers.get("Content-Type", "")
             html_body = resp.read().decode("utf-8")
             assert "<!DOCTYPE html>" in html_body
+            assert "/walkthrough" in html_body
+
+        with urllib.request.urlopen(f"{base_url}/walkthrough", timeout=5) as resp:
+            assert resp.status == 200
+            assert "text/html" in resp.headers.get("Content-Type", "")
+            walkthrough_body = resp.read().decode("utf-8")
+            assert "<!DOCTYPE html>" in walkthrough_body
+            assert "Code Walkthrough" in walkthrough_body
+            assert "IndependentVerifierAgent" in walkthrough_body
 
         with urllib.request.urlopen(f"{base_url}/api/health", timeout=5) as resp:
             assert resp.status == 200

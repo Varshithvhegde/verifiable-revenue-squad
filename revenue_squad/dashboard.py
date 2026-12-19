@@ -824,6 +824,10 @@ def make_handler(
                 self._send_html(DASHBOARD_HTML)
                 return
 
+            if route == "/walkthrough":
+                self._send_html(WALKTHROUGH_HTML)
+                return
+
             if route == "/api/health":
                 self._send_json(HTTPStatus.OK, {"status": "ok"})
                 return
@@ -1695,6 +1699,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <span id="liveToggleLabel">Auto-refresh</span>
         </button>
         <button id="manualRefreshBtn" class="btn" type="button">Refresh</button>
+        <a class="btn" href="/walkthrough">Walkthrough Slides</a>
       </div>
     </header>
 
@@ -2608,6 +2613,1079 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('manualRefreshBtn').addEventListener('click', refreshAll);
 
     refreshAll();
+  </script>
+</body>
+</html>
+"""
+
+
+WALKTHROUGH_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Architecture &amp; Code Walkthrough — Verifiable Revenue Squad</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #475569;
+      --text-dim: #64748b;
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #dc2626;
+      --rose-bg: #fef2f2;
+      --rose-border: #fecaca;
+      --cobalt: #2563eb;
+      --cobalt-bg: #eff6ff;
+      --cobalt-border: #bfdbfe;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --radius: 10px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 11px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+
+    .top-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .top-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .title-text {
+      font-weight: 700;
+      font-size: 14.5px;
+      letter-spacing: -0.015em;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--surface-muted);
+      border-color: #94a3b8;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #ffffff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #1d4ed8;
+      border-color: #1d4ed8;
+    }
+
+    .progress-label {
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      padding: 0 6px;
+    }
+
+    .deck-shell {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 18px 22px 44px;
+    }
+
+    .pill-nav {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .slide-pill {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .slide-pill:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+    .slide-pill.active {
+      background: var(--cobalt-bg);
+      border-color: var(--cobalt);
+      color: var(--cobalt);
+    }
+
+    .slide { display: none; }
+    .slide.active { display: block; }
+
+    .slide-header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 22px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .slide-kicker {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cobalt);
+      margin-bottom: 4px;
+    }
+    .slide-title {
+      font-size: 22px;
+      font-weight: 750;
+      letter-spacing: -0.025em;
+      margin: 0 0 6px;
+      color: var(--text);
+    }
+    .slide-lead {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 14px;
+      max-width: 920px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .card p {
+      margin: 0 0 8px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+    .card ul {
+      margin: 6px 0 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+    .card li { margin-bottom: 5px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .b-emerald { background: var(--emerald-bg); color: var(--emerald); border-color: var(--emerald-border); }
+    .b-amber { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+    .b-rose { background: var(--rose-bg); color: var(--rose); border-color: var(--rose-border); }
+    .b-cobalt { background: var(--cobalt-bg); color: var(--cobalt); border-color: var(--cobalt-border); }
+    .b-neutral { background: var(--surface-muted); color: var(--text-muted); border-color: var(--border); }
+
+    .mono { font-family: var(--mono); font-size: 12px; }
+    .code-inline {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    .weight-bar {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .weight-fill { height: 100%; background: var(--cobalt); border-radius: 999px; }
+
+    /* Slide 2 interactive architecture flow */
+    .arch-flow {
+      display: flex;
+      align-items: stretch;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      margin-bottom: 14px;
+    }
+    .arch-node {
+      flex: 1 1 140px;
+      min-width: 138px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 9px;
+      padding: 11px 11px;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .arch-node:hover { border-color: var(--cobalt); background: var(--bg); }
+    .arch-node.selected {
+      border-color: var(--cobalt);
+      background: var(--cobalt-bg);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+    }
+    .arch-node.refuse-node { border-color: var(--rose-border); }
+    .arch-step {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-dim);
+      margin-bottom: 4px;
+    }
+    .arch-name { font-weight: 700; font-size: 13px; color: var(--text); margin-bottom: 3px; }
+    .arch-sub { font-size: 11.5px; color: var(--text-muted); }
+    .arch-arrow {
+      display: flex;
+      align-items: center;
+      color: var(--text-dim);
+      font-weight: 700;
+      font-size: 16px;
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    .inspector-box {
+      background: var(--surface);
+      border: 1px solid var(--cobalt-border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-dim);
+      background: var(--bg);
+    }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    .wall-grid {
+      display: grid;
+      grid-template-columns: 1fr 48px 1fr;
+      gap: 10px;
+      align-items: stretch;
+      margin-bottom: 14px;
+    }
+    .wall-divider {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border: 1px dashed var(--rose-border);
+      background: var(--rose-bg);
+      border-radius: 9px;
+      color: var(--rose);
+      font-size: 11px;
+      font-weight: 800;
+      text-align: center;
+      padding: 8px 4px;
+      writing-mode: vertical-rl;
+      transform: rotate(180deg);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .qa-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    details.qa-item {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 9px;
+      padding: 11px 14px;
+      box-shadow: var(--shadow-sm);
+    }
+    details.qa-item summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    details.qa-item summary::after {
+      content: "+";
+      font-size: 16px;
+      color: var(--cobalt);
+      font-weight: 700;
+    }
+    details.qa-item[open] summary::after { content: "−"; }
+    details.qa-item p {
+      margin: 9px 0 0;
+      padding-top: 9px;
+      border-top: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+
+    .footer-nav {
+      margin-top: 22px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--text-dim);
+    }
+
+    @media (max-width: 920px) {
+      .grid-2, .grid-3, .grid-4, .wall-grid { grid-template-columns: 1fr; }
+      .wall-divider { writing-mode: horizontal-tb; transform: none; padding: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-left">
+      <a class="btn" href="/">← Back to Live Workbench</a>
+      <span class="title-text">Architecture &amp; Code Walkthrough</span>
+    </div>
+    <div class="top-right">
+      <span id="slideCounter" class="progress-label">Slide 1 / 7</span>
+      <button id="prevBtn" class="btn" type="button">← Prev</button>
+      <button id="nextBtn" class="btn btn-primary" type="button">Next →</button>
+    </div>
+  </header>
+
+  <main class="deck-shell">
+    <nav class="pill-nav" id="slidePills" aria-label="Walkthrough slides">
+      <button class="slide-pill active" data-slide="0" type="button">1. Problem &amp; Thesis</button>
+      <button class="slide-pill" data-slide="1" type="button">2. Architecture Flow</button>
+      <button class="slide-pill" data-slide="2" type="button">3. Agent Boundaries</button>
+      <button class="slide-pill" data-slide="3" type="button">4. Drift &amp; Security</button>
+      <button class="slide-pill" data-slide="4" type="button">5. Verifier &amp; Repair</button>
+      <button class="slide-pill" data-slide="5" type="button">6. Resume &amp; Revenue</button>
+      <button class="slide-pill" data-slide="6" type="button">7. Evidence &amp; Q&amp;A</button>
+    </nav>
+
+    <!-- SLIDE 1 -->
+    <section class="slide active" data-slide-panel="0">
+      <div class="slide-header">
+        <div class="slide-kicker">Slide 1 · Core Thesis</div>
+        <h1 class="slide-title">The Problem &amp; Core Thesis: Verifiable Revenue Analytics</h1>
+        <p class="slide-lead">
+          Financial data pipelines break silently when upstream Parquet schemas drift, or hallucinate totals when an LLM touches raw arithmetic.
+          <strong>revenue-squad</strong> splits semantic reasoning (<span class="code-inline">gpt-6-luna</span>) from deterministic DuckDB arithmetic and isolated independent verification.
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Why Single-Prompt LLM Analytics Fails <span class="badge b-rose">Failure Modes</span></h3>
+          <ul>
+            <li><strong>Silent schema drift:</strong> Upstream renames (<span class="code-inline">PULocationID → pu_zone_id</span>) or type changes (<span class="code-inline">1.0</span> float strings) either crash brittle ETL or silently coerce to <span class="code-inline">NULL</span>.</li>
+            <li><strong>Self-certification bias:</strong> When the same agent writes SQL and validates its own output, bugs in joins or filters go unnoticed.</li>
+            <li><strong>Metric hallucinations:</strong> Passing raw rows into an LLM risks fabricated totals, dropped refunds, or double-counted fare components.</li>
+            <li><strong>Prompt injection via data:</strong> Arbitrary strings in Parquet columns must never be interpreted as instructions.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Our Architecture Split <span class="badge b-emerald">Deterministic-First</span></h3>
+          <ul>
+            <li><strong>LLM only where ambiguity lives:</strong> <span class="code-inline">gpt-6-luna</span> inspects schema/stats tools for unseen column renames, bounded SQL synthesis, and isolated audit sign-off.</li>
+            <li><strong>100% deterministic math:</strong> DuckDB executes all aggregations directly over Parquet views (<span class="code-inline">SUM(total_amount)</span>) — zero arithmetic in Python or LLM tokens.</li>
+            <li><strong>Hard-coded safety gates:</strong> Verification is isolated from builder views/SQL and can never be overridden by LLM commentary.</li>
+            <li><strong>Fail-closed refusal (exit <span class="code-inline">2</span>):</strong> Missing columns, <span class="code-inline">NaN</span>/<span class="code-inline">Inf</span>, or failed reconciliation suppress CSV emission completely.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="grid-4">
+        <div class="card">
+          <h3>Agent Design <span class="badge b-cobalt">30%</span></h3>
+          <p>Four cleanly scoped roles (<span class="code-inline">Profiler</span>, <span class="code-inline">DriftAnalyst</span>, <span class="code-inline">QueryBuilder</span>, <span class="code-inline">IndependentVerifier</span>) with explicit state &amp; budget bounds.</p>
+          <div class="weight-bar"><div class="weight-fill" style="width:30%;"></div></div>
+        </div>
+        <div class="card">
+          <h3>Drift Handling <span class="badge b-cobalt">25%</span></h3>
+          <p>Deterministic contract fast-path + bounded <span class="code-inline">gpt-6-luna</span> tool loop + post-LLM sanity &amp; cast guards.</p>
+          <div class="weight-bar"><div class="weight-fill" style="width:25%;"></div></div>
+        </div>
+        <div class="card">
+          <h3>Verification <span class="badge b-cobalt">25%</span></h3>
+          <p>Strict information wall, 12 independent DuckDB checks, raw source reconciliation without joins, bounded repair loop.</p>
+          <div class="weight-bar"><div class="weight-fill" style="width:25%;"></div></div>
+        </div>
+        <div class="card">
+          <h3>Judgement <span class="badge b-cobalt">20%</span></h3>
+          <p>Refusal discipline, durable SQLite WAL resume invalidation, cost/step caps, and honest architectural tradeoffs.</p>
+          <div class="weight-bar"><div class="weight-fill" style="width:20%;"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 2 -->
+    <section class="slide" data-slide-panel="1">
+      <div class="slide-header">
+        <div class="slide-kicker">Slide 2 · End-to-End Execution</div>
+        <h1 class="slide-title">End-to-End Architecture Flow</h1>
+        <p class="slide-lead">
+          Every run moves through deterministic DuckDB streaming views, SHA-256 fingerprinting, and four isolated agent stages.
+          <strong>Click any node below</strong> to inspect its file path, inputs, outputs, and failure modes.
+        </p>
+      </div>
+
+      <div class="arch-flow" id="archFlow">
+        <button class="arch-node selected" data-node="cli" type="button">
+          <div class="arch-step">Entry</div>
+          <div class="arch-name">CLI + .env</div>
+          <div class="arch-sub">Args, BudgetConfig, RunStore</div>
+        </button>
+        <div class="arch-arrow">→</div>
+        <button class="arch-node" data-node="duckdb" type="button">
+          <div class="arch-step">Ingest</div>
+          <div class="arch-name">DuckDB VIEW + SHA-256</div>
+          <div class="arch-sub">Streaming Parquet, fingerprints</div>
+        </button>
+        <div class="arch-arrow">→</div>
+        <button class="arch-node" data-node="profiler" type="button">
+          <div class="arch-step">Stage 1</div>
+          <div class="arch-name">ProfilerAgent</div>
+          <div class="arch-sub">Single-pass stats scan</div>
+        </button>
+        <div class="arch-arrow">→</div>
+        <button class="arch-node" data-node="drift" type="button">
+          <div class="arch-step">Stage 2</div>
+          <div class="arch-name">DriftAnalystAgent</div>
+          <div class="arch-sub">Rules + gpt-6-luna tools</div>
+        </button>
+        <div class="arch-arrow">→</div>
+        <button class="arch-node" data-node="builder" type="button">
+          <div class="arch-step">Stage 3</div>
+          <div class="arch-name">QueryBuilderAgent</div>
+          <div class="arch-sub">Canonical views + SQL + Repair</div>
+        </button>
+        <div class="arch-arrow">→</div>
+        <button class="arch-node" data-node="verifier" type="button">
+          <div class="arch-step">Stage 4</div>
+          <div class="arch-name">IndependentVerifier</div>
+          <div class="arch-sub">12 isolated checks + Audit</div>
+        </button>
+        <div class="arch-arrow">→</div>
+        <button class="arch-node refuse-node" data-node="publish" type="button">
+          <div class="arch-step">Outcome</div>
+          <div class="arch-name">Publish / REFUSED</div>
+          <div class="arch-sub">Artifacts or Exit 2</div>
+        </button>
+      </div>
+
+      <div class="inspector-box" id="archInspector"></div>
+    </section>
+
+    <!-- SLIDE 3 -->
+    <section class="slide" data-slide-panel="2">
+      <div class="slide-header">
+        <div class="slide-kicker">Slide 3 · Separation of Concerns</div>
+        <h1 class="slide-title">Agent Boundaries &amp; File Map</h1>
+        <p class="slide-lead">
+          Why 4 bounded agents earn their complexity over a single monolithic prompt: each module has a single responsibility, narrow interface, and independent failure boundary.
+        </p>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>ProfilerAgent <span class="badge b-neutral mono">agents/profiler.py</span></h3>
+          <p>Single-pass DuckDB scan over <span class="code-inline">raw_trips</span> — avoids N+1 full-table passes on 3.4M+ row Parquet files.</p>
+          <ul>
+            <li>Outputs <span class="code-inline">DatasetProfile</span>: row count, types, null rates, <span class="code-inline">APPROX_COUNT_DISTINCT</span>, min/max, <span class="code-inline">NaN</span>/<span class="code-inline">Inf</span>, out-of-month count.</li>
+            <li>No LLM calls; pure observation.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>DriftAnalystAgent <span class="badge b-cobalt mono">agents/drift.py</span></h3>
+          <p>Compares profile against <span class="code-inline">revenue_contract.yaml</span>.</p>
+          <ul>
+            <li>Fast-path: exact/alias match → <span class="code-inline">COMPATIBLE</span> (0 LLM calls).</li>
+            <li>Unseen drift: bounded <span class="code-inline">gpt-6-luna</span> tool loop + <span class="code-inline">_validate_llm_decision</span> + <span class="code-inline">_check_cast_sanity</span>.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>QueryBuilderAgent <span class="badge b-cobalt mono">agents/query_builder.py</span></h3>
+          <p>Builds <span class="code-inline">canonical_trips</span> → <span class="code-inline">normalized_trips</span> → <span class="code-inline">reportable_trips</span> and generates aggregation SQL.</p>
+          <ul>
+            <li>SQL passes <span class="code-inline">validate_safe_select_sql</span> before execution.</li>
+            <li>Repair loop adjusts projections/rounding only from verifier errors.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>IndependentVerifierAgent <span class="badge b-emerald mono">agents/verifier.py</span></h3>
+          <p>Completely isolated from builder SQL, views, and prompts.</p>
+          <ul>
+            <li>Independently runs <span class="code-inline">DESCRIBE raw_trips</span>, builds <span class="code-inline">verifier_*</span> views, and executes 12 hard checks.</li>
+            <li>Optional <span class="code-inline">_run_isolated_llm_audit</span> produces a 2-sentence finance sign-off that <strong>cannot flip</strong> <span class="code-inline">REJECTED</span> to <span class="code-inline">ACCEPTED</span>.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Control Plane &amp; Durability <span class="badge b-neutral">Core Modules</span></h3>
+          <ul>
+            <li><span class="code-inline">orchestrator.py</span>: deterministic state machine, fingerprint checks, bounded repair loop, and fail-closed <span class="code-inline">_refuse()</span>.</li>
+            <li><span class="code-inline">llm.py</span>: <span class="code-inline">BudgetTracker</span> (<span class="code-inline">max_steps=25</span>, <span class="code-inline">max_cost_usd=$0.50</span>, <span class="code-inline">gpt-6-luna</span> pricing) + <span class="code-inline">OpenAIJsonClient</span>.</li>
+            <li><span class="code-inline">persistence.py</span>: SQLite WAL <span class="code-inline">RunStore</span> with atomic <span class="code-inline">artifacts</span> and append-only <span class="code-inline">events</span>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 4 -->
+    <section class="slide" data-slide-panel="3">
+      <div class="slide-header">
+        <div class="slide-kicker">Slide 4 · Schema Drift &amp; Security</div>
+        <h1 class="slide-title">Drift Handling Matrix &amp; Security Firewall</h1>
+        <p class="slide-lead">
+          Real TLC datasets evolve across years, and unseen vendor schemas require semantic judgment without trusting raw row values or allowing arbitrary SQL.
+        </p>
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <h3>Drift Decision Matrix <span class="badge b-cobalt">revenue_contract.yaml</span></h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Trigger</th>
+              <th>Mechanism</th>
+              <th>Pipeline Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge b-emerald">COMPATIBLE</span></td>
+              <td>All 3 required fields match contract aliases uniquely with valid types &amp; <span class="code-inline">row_count &gt; 0</span></td>
+              <td>Deterministic allow-list</td>
+              <td>Proceed immediately (0 LLM drift calls)</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-amber">ADAPTED</span></td>
+              <td>Unseen column renames (e.g. <span class="code-inline">pu_zone_id</span>, <span class="code-inline">pay_method</span>, <span class="code-inline">trip_total_usd</span>)</td>
+              <td><span class="code-inline">gpt-6-luna</span> tools + post-LLM guards</td>
+              <td>Record mapping &amp; float-int normalization; proceed</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-cobalt">AMBIGUOUS</span></td>
+              <td>Multiple columns match a required field or evidence cannot disambiguate</td>
+              <td>Rule conflict or LLM ambiguity</td>
+              <td><strong>Refuse (exit 2)</strong>; escalate for contract update</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-rose">BREAKING</span></td>
+              <td>Missing required column (e.g. <span class="code-inline">trip_distance</span> ≠ <span class="code-inline">total_amount</span>), bad type, or empty file</td>
+              <td>Rule rejection or LLM + cast check</td>
+              <td><strong>Refuse (exit 2)</strong>; suppress CSV emission</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>Real 2024-01 → 2025-01 Drift <span class="badge b-emerald">Observed</span></h3>
+          <ul>
+            <li><strong>Additive column:</strong> 2025-01 added <span class="code-inline">cbd_congestion_fee</span> (19 → 20 columns). Logged as harmless additive drift and ignored since <span class="code-inline">total_amount</span> already includes it.</li>
+            <li><strong>Payment mix shift:</strong> Code <span class="code-inline">0</span> (<span class="code-inline">Flex Fare trip</span>) surged from <strong>140,162</strong> trips in 2024-01 to <strong>540,149</strong> trips in 2025-01.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Prompt Injection Defense <span class="badge b-amber">[UNTRUSTED_DATA]</span></h3>
+          <ul>
+            <li><span class="code-inline">DriftAnalystAgent</span> exposes only 2 read-only tools: <span class="code-inline">describe_raw_trips()</span> and <span class="code-inline">inspect_column_stats(column_name)</span>.</li>
+            <li>Sample values are wrapped with <span class="code-inline">[UNTRUSTED_DATA]</span> prefixes &amp; length-capped, and post-LLM <span class="code-inline">_validate_llm_decision</span> + <span class="code-inline">_check_cast_sanity</span> verify every claim against DuckDB.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>SQL Keyword Firewall <span class="badge b-rose">validate_safe_select_sql</span></h3>
+          <ul>
+            <li>Enforces single <span class="code-inline">SELECT</span> or <span class="code-inline">WITH</span> statement only.</li>
+            <li>Blocks multi-statement <span class="code-inline">;</span> injection and forbidden keywords (<span class="code-inline">INSERT</span>, <span class="code-inline">UPDATE</span>, <span class="code-inline">DELETE</span>, <span class="code-inline">DROP</span>, <span class="code-inline">CREATE</span>, <span class="code-inline">COPY</span>, <span class="code-inline">ATTACH</span>, <span class="code-inline">PRAGMA</span>).</li>
+            <li>Restricts query target to <span class="code-inline">reportable_trips</span>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 5 -->
+    <section class="slide" data-slide-panel="4">
+      <div class="slide-header">
+        <div class="slide-kicker">Slide 5 · Audit Independence</div>
+        <h1 class="slide-title">Verification Independence &amp; Bounded Repair Loop</h1>
+        <p class="slide-lead">
+          An agent never grades its own homework. <span class="code-inline">IndependentVerifierAgent</span> operates behind an information wall and gates all outputs with 12 deterministic checks.
+        </p>
+      </div>
+
+      <div class="wall-grid">
+        <div class="card">
+          <h3>What the Verifier Sees <span class="badge b-emerald">Allowed Inputs</span></h3>
+          <ul>
+            <li>Raw DuckDB <span class="code-inline">raw_trips</span> view &amp; optional <span class="code-inline">zone_lookup</span> table.</li>
+            <li>Authoritative <span class="code-inline">revenue_contract.yaml</span> + target <span class="code-inline">month</span>.</li>
+            <li>Builder's final <span class="code-inline">output_rows</span> list (to compare against).</li>
+            <li><span class="code-inline">adapted_mapping</span> <em>only</em> as fallback when a column isn't in contract allow-lists.</li>
+          </ul>
+        </div>
+        <div class="wall-divider">Information Wall</div>
+        <div class="card">
+          <h3>Strictly Blocked from Verifier <span class="badge b-rose">Zero Access</span></h3>
+          <ul>
+            <li>QueryBuilder's <span class="code-inline">canonical_trips</span>, <span class="code-inline">normalized_trips</span>, or <span class="code-inline">reportable_trips</span> views.</li>
+            <li>QueryBuilder's generated SQL string or dry-run tool outputs.</li>
+            <li>Profiler / Drift / Builder LLM conversation histories and reasoning traces.</li>
+            <li>Tests even poison <span class="code-inline">reportable_trips</span> with fake <span class="code-inline">999.0</span> data to prove verifier isolation!</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>All 12 Independent Hard Checks <span class="badge b-emerald">Deterministic Gate</span></h3>
+          <ul>
+            <li><span class="code-inline">independent_mapping</span> — independent resolution matches contract / adapted fallback.</li>
+            <li><span class="code-inline">no_null_revenue</span> &amp; <span class="code-inline">no_nonfinite_revenue</span> — zero NULL or <span class="code-inline">NaN</span>/<span class="code-inline">Inf</span> charges.</li>
+            <li><span class="code-inline">valid_numeric_coercions</span> — zero non-null values lost by <span class="code-inline">TRY_CAST</span>.</li>
+            <li><span class="code-inline">unique_group_keys</span> — exact schema &amp; no duplicate <span class="code-inline">(borough, zone, payment)</span> keys.</li>
+            <li><span class="code-inline">group_by_group_reconciliation</span> — every group's revenue &amp; trip count matches <span class="code-inline">verifier_trips</span>.</li>
+            <li><span class="code-inline">raw_source_reconciliation</span> — reconciles directly to <span class="code-inline">raw_trips</span> <span class="code-inline">COUNT(*)</span> &amp; <span class="code-inline">SUM</span> <strong>without zone join</strong>.</li>
+            <li><span class="code-inline">revenue_reconciliation</span> &amp; <span class="code-inline">row_count_reconciliation</span> &amp; <span class="code-inline">finite_revenue</span>.</li>
+            <li><span class="code-inline">month_consistency</span> (≤5% out-of-month tolerance) &amp; <span class="code-inline">negative_and_zero_values_reported</span>.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Bounded Repair Loop &amp; Isolated Audit <span class="badge b-amber">BudgetTracker</span></h3>
+          <ul>
+            <li><strong>Max repairs = 2:</strong> On <span class="code-inline">REJECTED</span> or SQL error, structured <span class="code-inline">verification.errors</span> feed into <span class="code-inline">QueryBuilderAgent.repair()</span> (e.g., enabling float-int normalization or unrounded sums).</li>
+            <li><strong>Hard cost &amp; step caps:</strong> <span class="code-inline">BudgetTracker</span> aborts via <span class="code-inline">BudgetExceededError</span> if <span class="code-inline">steps_used &gt; 25</span> or <span class="code-inline">estimated_cost_usd &gt; $0.50</span>.</li>
+            <li><strong>Isolated <span class="code-inline">audit_summary</span>:</strong> <span class="code-inline">gpt-6-luna</span> receives only summary check results &amp; metrics (no raw data) to write a 2-sentence finance sign-off; hard <span class="code-inline">REJECTED</span> can never be flipped to <span class="code-inline">ACCEPTED</span>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 6 -->
+    <section class="slide" data-slide-panel="5">
+      <div class="slide-header">
+        <div class="slide-kicker">Slide 6 · Durability &amp; Financial Judgement</div>
+        <h1 class="slide-title">Durable State (<span class="code-inline">--resume</span>), Revenue Defense &amp; Honest Limitations</h1>
+        <p class="slide-lead">
+          Resume safety relies on cryptographic input fingerprints so stale artifacts are never reused across months, files, or contract edits.
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>SQLite WAL &amp; Fingerprint Invalidation <span class="badge b-cobalt">--resume</span></h3>
+          <ul>
+            <li><strong>SQLite settings:</strong> <span class="code-inline">PRAGMA journal_mode=WAL</span> + <span class="code-inline">PRAGMA synchronous=FULL</span> across <span class="code-inline">runs</span>, <span class="code-inline">artifacts</span>, and append-only <span class="code-inline">events</span>.</li>
+            <li><strong>Composite pipeline fingerprint:</strong> <span class="code-inline">pipeline_fp = sha256(month | source_fp | zone_fp | contract_fp)</span>.</li>
+            <li><strong>Granular reuse:</strong>
+              <ul>
+                <li><span class="code-inline">profile</span> reused only if <span class="code-inline">source_fp</span> AND <span class="code-inline">month</span> match.</li>
+                <li><span class="code-inline">drift</span> reused only if <span class="code-inline">month</span>, <span class="code-inline">source_fp</span>, AND <span class="code-inline">contract_fp</span> match.</li>
+                <li><span class="code-inline">final_report</span> / <span class="code-inline">query_output</span> reused only if full <span class="code-inline">pipeline_fp</span> matches.</li>
+              </ul>
+            </li>
+            <li>If you re-run with a new month or modified zone CSV on the same <span class="code-inline">--run-id</span>, stale stages invalidate automatically.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Defending <span class="code-inline">SUM(total_amount)</span> <span class="badge b-emerald">Contract Policy</span></h3>
+          <ul>
+            <li><strong>Authoritative gross trip charges:</strong> Using <span class="code-inline">total_amount</span> avoids double-counting <span class="code-inline">fare_amount + extra + tip_amount + tolls_amount + congestion_surcharge + cbd_congestion_fee</span>.</li>
+            <li><strong>Negative &amp; zero fares retained:</strong> Refunds, disputes, and adjustments remain in <span class="code-inline">SUM(total_amount)</span> and are explicitly counted in <span class="code-inline">negative_rows</span> and <span class="code-inline">zero_rows</span>.</li>
+            <li><strong>Null / <span class="code-inline">NaN</span> / <span class="code-inline">Inf</span> refused:</strong> Financial totals are never silently dropped or zero-filled.</li>
+            <li><strong>Clock-skew tolerance:</strong> Up to 5% out-of-month rows (e.g., 22 of 3.47M in 2025-01) pass and are surfaced; &gt;5% triggers refusal.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Honest Limitations &amp; Operational Tradeoffs <span class="badge b-neutral">Judgement</span></h3>
+        <div class="grid-2" style="margin-bottom:0;">
+          <ul style="margin-top:0;">
+            <li><strong>Upstream semantics:</strong> Verifies schema integrity and mathematical reconciliation against the Parquet file — not whether TLC's taximeter recorded a trip accurately or emitted duplicate trip IDs.</li>
+            <li><strong>Zone lookup dependency:</strong> If <span class="code-inline">taxi_zone_lookup.csv</span> is absent, falls back cleanly to numeric IDs labeled <span class="code-inline">Zone lookup unavailable</span> while still reconciling raw totals.</li>
+          </ul>
+          <ul style="margin-top:0;">
+            <li><strong>Approximate profile cardinality:</strong> <span class="code-inline">ProfilerAgent</span> uses <span class="code-inline">APPROX_COUNT_DISTINCT</span> for fast single-pass scanning; exact counts come from verification.</li>
+            <li><strong>Single-node scope:</strong> DuckDB + SQLite targets monthly batch analytics rather than distributed multi-tenant streaming.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 7 -->
+    <section class="slide" data-slide-panel="6">
+      <div class="slide-header">
+        <div class="slide-kicker">Slide 7 · Verified Results &amp; Interview Prep</div>
+        <h1 class="slide-title">Live Evidence Summary &amp; Tough Walkthrough Q&amp;A</h1>
+        <p class="slide-lead">
+          All evidence bundles in <span class="code-inline">evidence/</span> were generated live with <span class="code-inline">gpt-6-luna</span> (<span class="code-inline">$0.10/1M</span> input, <span class="code-inline">$0.50/1M</span> output) and backed by 34 automated tests.
+        </p>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h3>Verified Submission Evidence <span class="badge b-emerald">34 / 34 Tests Passing · Ruff Clean</span></h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Run / Bundle</th>
+                <th>Status</th>
+                <th>Drift</th>
+                <th class="num">Source Rows</th>
+                <th class="num">Output Groups</th>
+                <th class="num">Total Revenue (USD)</th>
+                <th class="num">LLM Cost / Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">evidence/2024-01</td>
+                <td><span class="badge b-emerald">ACCEPTED</span></td>
+                <td><span class="badge b-emerald">COMPATIBLE</span></td>
+                <td class="num mono">2,964,624</td>
+                <td class="num mono">1,102</td>
+                <td class="num mono"><strong>$79,456,384.28</strong></td>
+                <td class="num mono">$0.0004307 (4 calls, 12/12)</td>
+              </tr>
+              <tr>
+                <td class="mono">evidence/2025-01</td>
+                <td><span class="badge b-emerald">ACCEPTED</span></td>
+                <td><span class="badge b-emerald">COMPATIBLE</span></td>
+                <td class="num mono">3,475,226</td>
+                <td class="num mono">1,150</td>
+                <td class="num mono"><strong>$89,005,026.80</strong></td>
+                <td class="num mono">$0.0004441 (4 calls, 22 OOM)</td>
+              </tr>
+              <tr>
+                <td class="mono">evidence/drift_handled</td>
+                <td><span class="badge b-emerald">ACCEPTED</span></td>
+                <td><span class="badge b-amber">ADAPTED</span></td>
+                <td class="num mono">6</td>
+                <td class="num mono">6</td>
+                <td class="num mono"><strong>$100.50</strong></td>
+                <td class="num mono">$0.0008942 (7 calls, LLM tools)</td>
+              </tr>
+              <tr>
+                <td class="mono">evidence/refusal</td>
+                <td><span class="badge b-rose">REFUSED</span></td>
+                <td><span class="badge b-rose">BREAKING</span></td>
+                <td class="num mono">2</td>
+                <td class="num mono">0</td>
+                <td class="num mono">— (No CSV)</td>
+                <td class="num mono">Exit code 2 ($0.0004344)</td>
+              </tr>
+              <tr>
+                <td class="mono">--resume (2025-01)</td>
+                <td><span class="badge b-emerald">ACCEPTED</span></td>
+                <td><span class="badge b-cobalt">CACHED</span></td>
+                <td class="num mono">3,475,226</td>
+                <td class="num mono">1,150</td>
+                <td class="num mono">$89,005,026.80</td>
+                <td class="num mono">0.204s · 0 extra LLM calls</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2" style="align-items:start;">
+        <div>
+          <h3 style="margin:0 0 10px;font-size:14px;">Top 8 Walkthrough Questions &amp; Crisp Answers</h3>
+          <div class="qa-list">
+            <details class="qa-item" open>
+              <summary>1. Why 4 agents instead of 1 smart prompt with DuckDB tools?</summary>
+              <p>A single agent with DuckDB access can self-certify broken SQL or ignore silent coercion drops. Splitting observation (<span class="code-inline">Profiler</span>), schema judgement (<span class="code-inline">DriftAnalyst</span>), SQL synthesis (<span class="code-inline">QueryBuilder</span>), and independent recomputation (<span class="code-inline">IndependentVerifier</span>) guarantees no single prompt can alter arithmetic and pass its own audit.</p>
+            </details>
+            <details class="qa-item">
+              <summary>2. What if the LLM hallucinates a column mapping during unseen drift?</summary>
+              <p>First, the LLM never sees raw rows — only schema + sanitized <span class="code-inline">[UNTRUSTED_DATA]</span> stats. Second, <span class="code-inline">_validate_llm_decision()</span> rejects duplicate targets, missing columns, disallowed types, or semantically banned pairs like <span class="code-inline">trip_distance → total_amount</span>. Third, <span class="code-inline">_check_cast_sanity()</span> tests DuckDB <span class="code-inline">TRY_CAST</span> loss before accepting <span class="code-inline">ADAPTED</span>.</p>
+            </details>
+            <details class="qa-item">
+              <summary>3. How do you prove IndependentVerifierAgent is truly isolated?</summary>
+              <p><span class="code-inline">verifier.py</span> never reads <span class="code-inline">canonical_trips</span>, <span class="code-inline">reportable_trips</span>, or builder SQL. It runs its own <span class="code-inline">DESCRIBE raw_trips</span>, constructs <span class="code-inline">verifier_canonical</span> → <span class="code-inline">verifier_trips</span>, and checks <span class="code-inline">raw_source_reconciliation</span> directly against <span class="code-inline">raw_trips</span> without joins. In <span class="code-inline">tests/test_resilience.py</span>, we explicitly poison <span class="code-inline">reportable_trips</span> with <span class="code-inline">999.0</span> and verify the verifier is unaffected.</p>
+            </details>
+            <details class="qa-item">
+              <summary>4. What happens if a taxi zone lookup join duplicates or drops rows?</summary>
+              <p><span class="code-inline">raw_source_reconciliation</span> compares grouped <span class="code-inline">SUM(revenue_usd)</span> and <span class="code-inline">SUM(trip_count)</span> directly to <span class="code-inline">raw_trips</span> <em>without any zone join</em>. Any fan-out join or dropped row fails both <span class="code-inline">row_count_reconciliation</span> and <span class="code-inline">raw_source_reconciliation</span> immediately.</p>
+            </details>
+            <details class="qa-item">
+              <summary>5. Can the Verifier's LLM audit flip a failed run to ACCEPTED?</summary>
+              <p>No. <span class="code-inline">hard_status</span> is computed strictly from deterministic <span class="code-inline">errors</span> before <span class="code-inline">_run_isolated_llm_audit()</span> runs, and <span class="code-inline">VerificationResult(status=hard_status)</span> ignores the LLM's verdict field if it ever disagreed.</p>
+            </details>
+            <details class="qa-item">
+              <summary>6. Why retain negative and zero total_amount rows instead of filtering them?</summary>
+              <p>NYC TLC data includes legitimate refunds, voided charges, and zero-fare trips. Filtering them would cause <span class="code-inline">SUM(total_amount)</span> to diverge from gross passenger trip charges. Our contract retains them and surfaces exact <span class="code-inline">negative_rows</span> and <span class="code-inline">zero_rows</span> counts in verification metrics, while strictly refusing <span class="code-inline">NULL</span> or <span class="code-inline">NaN</span>/<span class="code-inline">Inf</span>.</p>
+            </details>
+            <details class="qa-item">
+              <summary>7. How does --resume avoid stale caches if inputs change?</summary>
+              <p>Every stage checks cryptographic SHA-256 fingerprints: <span class="code-inline">profile</span> checks <span class="code-inline">(source_fp, month)</span>, <span class="code-inline">drift</span> checks <span class="code-inline">(month, source_fp, contract_fp)</span>, and <span class="code-inline">query_output</span> / <span class="code-inline">final_report</span> check <span class="code-inline">pipeline_fp = sha256(month | source_fp | zone_fp | contract_fp)</span>. Changing the month or zone CSV on the same <span class="code-inline">--run-id</span> invalidates downstream stages automatically.</p>
+            </details>
+            <details class="qa-item">
+              <summary>8. How do you prevent infinite repair loops or runaway OpenAI spend?</summary>
+              <p><span class="code-inline">max_repairs</span> is clamped to <span class="code-inline">0..2</span>, LLM tool loops have hard <span class="code-inline">max_turns</span> caps, and <span class="code-inline">BudgetTracker</span> tracks every step and token cost (<span class="code-inline">max_steps=25</span>, <span class="code-inline">max_cost_usd=$0.50</span>), raising <span class="code-inline">BudgetExceededError</span> which transitions cleanly into <span class="code-inline">_refuse()</span>.</p>
+            </details>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Submission Readiness Checklist <span class="badge b-emerald">Verified</span></h3>
+          <ul>
+            <li><span class="badge b-emerald">✓</span> Primary CLI <span class="code-inline">revenue-squad run --month YYYY-MM</span> works end-to-end (real TLC 2024-01 &amp; 2025-01).</li>
+            <li><span class="badge b-emerald">✓</span> Live OpenAI <span class="code-inline">gpt-6-luna</span> evidence committed in <span class="code-inline">evidence/</span> (no binary Parquet/SQLite in git).</li>
+            <li><span class="badge b-emerald">✓</span> Refusal path returns exit code <span class="code-inline">2</span> and suppresses CSV output.</li>
+            <li><span class="badge b-emerald">✓</span> Security firewall tested (<span class="code-inline">tests/test_security.py</span>) against SQL injection &amp; untrusted data.</li>
+            <li><span class="badge b-emerald">✓</span> Zero secrets in repo (<span class="code-inline">.env</span> gitignored, <span class="code-inline">.env.example</span> uses placeholder).</li>
+            <li><span class="badge b-emerald">✓</span> <span class="code-inline">.venv/bin/ruff check .</span> &amp; <span class="code-inline">.venv/bin/pytest -v</span> (34/34) green.</li>
+          </ul>
+          <div style="margin-top:12px;">
+            <a class="btn btn-primary" href="/">Open Live Workbench →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="footer-nav">
+      <span>Keyboard shortcuts: <span class="code-inline">←</span> Previous slide · <span class="code-inline">→</span> Next slide</span>
+      <span class="mono">revenue-squad · verifiable-revenue-squad</span>
+    </div>
+  </main>
+
+  <script>
+    const ARCH_DETAILS = {
+      cli: {
+        title: 'CLI & Configuration Entry',
+        file: 'revenue_squad/cli.py · revenue_squad/models.py',
+        inputs: 'CLI flags (--month, --parquet, --zone-lookup, --resume, --max-repairs, --model) + .env defaults (gpt-6-luna)',
+        outputs: 'BudgetConfig(max_steps=25, max_cost_usd=0.50, model="gpt-6-luna") passed to SquadOrchestrator',
+        failures: 'Missing/unparseable YYYY-MM month or missing local Parquet file returns exit code 1 before pipeline start.'
+      },
+      duckdb: {
+        title: 'DuckDB Streaming VIEW + SHA-256 Fingerprints',
+        file: 'revenue_squad/db.py · revenue_squad/fingerprint.py',
+        inputs: 'Local Parquet file path + optional taxi_zone_lookup.csv',
+        outputs: 'Read-only DuckDB VIEW raw_trips + zone_lookup table + source_fp, zone_fp, contract_fp, pipeline_fp',
+        failures: 'Streams Parquet lazily in DuckDB without loading 3.4M rows into Python RAM; SHA-256 detects any byte change.'
+      },
+      profiler: {
+        title: 'Stage 1: ProfilerAgent',
+        file: 'revenue_squad/agents/profiler.py',
+        inputs: 'DuckDB raw_trips view, source_fingerprint, target month',
+        outputs: 'DatasetProfile (row_count, column types, null %, APPROX_COUNT_DISTINCT, NaN/Inf, out_of_month_rows)',
+        failures: 'Single-pass SQL prevents N+1 scans. Warnings & stats are factual metadata only; zero raw values enter prompts.'
+      },
+      drift: {
+        title: 'Stage 2: DriftAnalystAgent',
+        file: 'revenue_squad/agents/drift.py · revenue_squad/contracts/revenue_contract.yaml',
+        inputs: 'DatasetProfile + versioned YAML contract + optional OpenAIJsonClient',
+        outputs: 'DriftDecision (COMPATIBLE | ADAPTED | AMBIGUOUS | BREAKING, mapping, reasons, tool_calls)',
+        failures: 'AMBIGUOUS or BREAKING drift, duplicate mappings, disallowed column types, or failed cast sanity triggers _refuse() (exit 2).'
+      },
+      builder: {
+        title: 'Stage 3: QueryBuilderAgent (+ Bounded Repair Loop)',
+        file: 'revenue_squad/agents/query_builder.py',
+        inputs: 'Drift mapping, has_zones, contract, optional verifier feedback on repair',
+        outputs: 'canonical_trips -> normalized_trips -> reportable_trips views, safe SELECT SQL, grouped rows',
+        failures: 'SQL blocked by validate_safe_select_sql or DuckDB execution error triggers bounded repair (max 2) or _refuse().'
+      },
+      verifier: {
+        title: 'Stage 4: IndependentVerifierAgent',
+        file: 'revenue_squad/agents/verifier.py',
+        inputs: 'ONLY raw_trips, zone_lookup, contract, output_rows (+ adapted_mapping fallback for unseen columns)',
+        outputs: 'VerificationResult (ACCEPTED | REJECTED, 12 hard checks, metrics, isolated audit_summary)',
+        failures: 'Any failed check (null/NaN, bad coercion, group mismatch, >5% out-of-month, join fan-out) rejects output.'
+      },
+      publish: {
+        title: 'Publish Bundle or Fail-Closed Refusal',
+        file: 'revenue_squad/orchestrator.py · revenue_squad/persistence.py',
+        inputs: 'VerificationResult + RunStore (SQLite WAL, synchronous=FULL)',
+        outputs: 'ACCEPTED (exit 0): report.json + revenue_by_zone_payment.csv + trace.json | REFUSED (exit 2): report.json + trace.json (CSV deleted)',
+        failures: 'Never emits partial or unverified CSVs on refusal; durable state enables safe --resume.'
+      }
+    };
+
+    let currentSlide = 0;
+    const totalSlides = 7;
+
+    function showSlide(idx) {
+      currentSlide = Math.max(0, Math.min(totalSlides - 1, idx));
+      document.querySelectorAll('.slide').forEach(el => {
+        el.classList.toggle('active', Number(el.getAttribute('data-slide-panel')) === currentSlide);
+      });
+      document.querySelectorAll('.slide-pill').forEach(el => {
+        el.classList.toggle('active', Number(el.getAttribute('data-slide')) === currentSlide);
+      });
+      document.getElementById('slideCounter').textContent = `Slide ${currentSlide + 1} / ${totalSlides}`;
+      document.getElementById('prevBtn').disabled = currentSlide === 0;
+      document.getElementById('nextBtn').disabled = currentSlide === totalSlides - 1;
+    }
+
+    function selectArchNode(key) {
+      const info = ARCH_DETAILS[key];
+      if (!info) return;
+      document.querySelectorAll('.arch-node').forEach(n => {
+        n.classList.toggle('selected', n.getAttribute('data-node') === key);
+      });
+      document.getElementById('archInspector').innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <strong style="font-size:15px;">${info.title}</strong>
+          <span class="badge b-cobalt mono">${info.file}</span>
+        </div>
+        <div class="grid-3" style="margin-bottom:0;">
+          <div>
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:3px;">Inputs</div>
+            <div style="font-size:13px;color:var(--text-secondary);">${info.inputs}</div>
+          </div>
+          <div>
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:3px;">Outputs</div>
+            <div style="font-size:13px;color:var(--text-secondary);">${info.outputs}</div>
+          </div>
+          <div>
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:3px;">Failure Modes &amp; Guards</div>
+            <div style="font-size:13px;color:var(--text-secondary);">${info.failures}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    document.querySelectorAll('.slide-pill').forEach(btn => {
+      btn.addEventListener('click', () => showSlide(Number(btn.getAttribute('data-slide'))));
+    });
+    document.getElementById('prevBtn').addEventListener('click', () => showSlide(currentSlide - 1));
+    document.getElementById('nextBtn').addEventListener('click', () => showSlide(currentSlide + 1));
+
+    document.querySelectorAll('.arch-node').forEach(node => {
+      node.addEventListener('click', () => selectArchNode(node.getAttribute('data-node')));
+    });
+
+    document.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowRight') showSlide(currentSlide + 1);
+      if (e.key === 'ArrowLeft') showSlide(currentSlide - 1);
+    });
+
+    selectArchNode('cli');
+    showSlide(0);
   </script>
 </body>
 </html>

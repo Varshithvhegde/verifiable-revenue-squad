@@ -134,7 +134,18 @@ revenue-squad dashboard [--host 127.0.0.1] [--port 8501]
                         [--evidence-dir evidence] [--open]
 ```
 
-It auto-refreshes every 2 seconds with an interactive 5-stage pipeline flow, schema/drift tool calls, the 12 independent verifier checks + audit summary, live execution trace events, and searchable grouped revenue tables.
+It auto-refreshes every 2 seconds with an interactive 4-stage pipeline strip, live run launcher, schema/drift tool calls, the 12 independent verifier checks + audit summary, human-readable execution trace events, searchable grouped revenue tables, and interactive architecture walkthrough slides at `http://127.0.0.1:8501/walkthrough`.
+
+## Submission Evidence
+
+Committed live `gpt-6-luna`-verified artifact bundles live under `evidence/` (`report.json`, `revenue_by_zone_payment.csv`, `trace.json` — no `.parquet` or `.sqlite` files):
+
+| Bundle | Status | Drift | Source Rows | Output Groups | Total Revenue (USD) |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| [`evidence/2024-01/`](evidence/2024-01/report.json) | `ACCEPTED` | `COMPATIBLE` | 2,964,624 | 1,102 | $79,456,384.28 |
+| [`evidence/2025-01/`](evidence/2025-01/report.json) | `ACCEPTED` | `COMPATIBLE` | 3,475,226 | 1,150 | $89,005,026.80 |
+| [`evidence/drift_handled/`](evidence/drift_handled/report.json) | `ACCEPTED` | `ADAPTED` | 6 | 6 | $100.50 |
+| [`evidence/refusal/`](evidence/refusal/report.json) | `REFUSED` | `BREAKING` | — | — | — |
 
 ## Tests & Demo Scenarios
 
